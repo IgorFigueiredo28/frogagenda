@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "frogagenda": {
+      "command": "C:\\Users\\Usuario\\Desktop\\Projetos\\frogagenda\\.venv\\Scripts\\python.exe",
+      "args": [
+        "C:\\Users\\Usuario\\Desktop\\Projetos\\frogagenda\\mcp_server.py"
+      ]
+    }
+  }
+}

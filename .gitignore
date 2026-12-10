@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.lnk
+*.log
+
+# dados ficam em Documentos\FrogAgenda; nunca no repositório
+compromissos.json*
+config.json
+app.lock
+mostrar.pedido

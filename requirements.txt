@@ -1,0 +1,2 @@
+# Só o servidor MCP precisa disto; o app usa apenas a biblioteca padrão do Python.
+mcp==2.3.0
