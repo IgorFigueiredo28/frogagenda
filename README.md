@@ -73,10 +73,13 @@ cd C:\Users\Usuario\Desktop\Projetos\frogagenda
 
 ### Configuração
 
-No Claude Desktop, abra **Configurações → Desenvolvedor → Editar configuração**. Isso abre
-o `claude_desktop_config.json` certo (no Claude instalado como app da Microsoft Store/MSIX
-ele fica em `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\`).
-Cole o bloco abaixo (também em [`exemplos/claude_desktop_config.json`](exemplos/claude_desktop_config.json));
+Neste PC já está feito. Para refazer, ou montar em outro: no Claude Desktop, abra
+**Configurações → Desenvolvedor → Editar configuração**, que abre o `claude_desktop_config.json`
+certo. Na versão atual para Windows ele fica em
+`%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude_desktop_config.json` (o
+`%APPDATA%\Claude` das versões antigas ficou só com um marcador). O arquivo já traz as
+preferências do app em `preferences`: acrescente o bloco `mcpServers` abaixo sem apagar o
+resto (também em [`exemplos/claude_desktop_config.json`](exemplos/claude_desktop_config.json));
 se já houver outros servidores em `mcpServers`, acrescente só a entrada `frogagenda`:
 
 ```json
@@ -114,7 +117,8 @@ As instruções do servidor orientam o modelo a **perguntar quando faltar data o
 1. Configure como acima, **feche o Claude Desktop de verdade** (ícone perto do relógio →
    Sair) e abra de novo.
 2. Numa conversa nova, abra o menu de ferramentas: deve aparecer **frogagenda** com 6
-   ferramentas. Se não aparecer, veja os logs em Configurações → Desenvolvedor e em
+   ferramentas. Se não aparecer, veja Configurações → Desenvolvedor, o `mcp.log` em
+   `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\logs\` e
    `Documentos\FrogAgenda\logs\mcp_server.log`.
 3. Deixe o app FrogAgenda aberto ao lado e teste:
 
