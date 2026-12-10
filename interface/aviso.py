@@ -10,9 +10,21 @@ from tkinter import ttk
 from nucleo import servico
 from nucleo import validacao as v
 
-from .tema import CORES, FONTE, FONTE_SEMI
+from . import windows as win
+from .tema import CORES, F_FORTE, F_ITEM, F_PEQUENA, F_TEXTO
 
 MINUTOS_ADIAR = 10
+
+
+def chamada(compromisso: dict) -> tuple[str, str]:
+    """O texto do topo do aviso e a cor de destaque."""
+    if compromisso["status"] == "atrasado":
+        return "Croac! Isso ficou para trás", CORES["atrasado"]
+    falta = datetime.fromisoformat(compromisso["data_hora"]) - v.agora()
+    if compromisso["antecedencia_min"] and falta > timedelta(minutes=1):
+        minutos = int(falta.total_seconds() // 60) + 1
+        return f"Croac! É daqui a {v.formatar_antecedencia(minutos).removesuffix(' antes')}", CORES["lima"]
+    return "Croac! Chegou a hora", CORES["lima"]
 
 
 class JanelaAviso:
@@ -21,52 +33,39 @@ class JanelaAviso:
         self.c = compromisso
         self._x: int | None = None
         self._y: int | None = None
-
-        atrasado = compromisso["status"] == "atrasado"
-        falta = datetime.fromisoformat(compromisso["data_hora"]) - v.agora()
-        if atrasado:
-            chamada, cor = "CROAC! ISSO FICOU PARA TRÁS", CORES["atrasado"]
-        elif compromisso["antecedencia_min"] and falta > timedelta(minutes=1):
-            minutos = int(falta.total_seconds() // 60) + 1
-            daqui_a = v.formatar_antecedencia(minutos).removesuffix(" antes").upper()
-            chamada, cor = f"CROAC! É DAQUI A {daqui_a}", CORES["lima"]
-        else:
-            chamada, cor = "CROAC! CHEGOU A HORA", CORES["lima"]
+        texto_chamada, self.cor = chamada(compromisso)
+        fundo = CORES["painel"]
 
         self.top = top = tk.Toplevel(app.root)
         top.withdraw()
         top.overrideredirect(True)
         top.attributes("-topmost", True)
-        top.configure(bg=cor)  # vira a borda colorida
-        corpo = tk.Frame(top, bg=CORES["painel"], padx=14, pady=12)
-        corpo.pack(fill="both", expand=True, padx=2, pady=2)
+        top.configure(bg=fundo)
+        self.corpo = corpo = tk.Frame(top, bg=fundo, padx=18, pady=16)
+        corpo.pack(fill="both", expand=True)
         corpo.columnconfigure(1, weight=1)
 
-        tk.Label(corpo, image=app.sapo_aviso, bg=CORES["painel"]).grid(
-            row=0, column=0, rowspan=4, sticky="nw", padx=(0, 12)
-        )
-        tk.Label(corpo, text=chamada, font=(FONTE, 8, "bold"), fg=cor, bg=CORES["painel"]).grid(
-            row=0, column=1, sticky="w"
-        )
-        fechar = tk.Label(
-            corpo, text="✕", font=(FONTE, 11), fg=CORES["texto_suave"], bg=CORES["painel"], cursor="hand2"
-        )
-        fechar.grid(row=0, column=2, sticky="ne", padx=(10, 0))
+        tk.Label(corpo, image=app.sapo_aviso, bg=fundo).grid(row=0, column=0, rowspan=4, sticky="nw", padx=(0, 14))
+        tk.Label(corpo, text=texto_chamada, font=F_FORTE, fg=self.cor, bg=fundo).grid(row=0, column=1, sticky="w")
+        fechar = tk.Label(corpo, text="✕", font=F_TEXTO, fg=CORES["texto_suave"], bg=fundo, cursor="hand2")
+        fechar.grid(row=0, column=2, sticky="ne", padx=(12, 0))
         fechar.bind("<Button-1>", lambda _evento: self.fechar())
+        fechar.bind("<Enter>", lambda _evento: fechar.configure(fg=CORES["texto"]))
+        fechar.bind("<Leave>", lambda _evento: fechar.configure(fg=CORES["texto_suave"]))
 
         tk.Label(
             corpo,
             text=compromisso["titulo"],
-            font=(FONTE_SEMI, 13),
+            font=F_ITEM,
             fg=CORES["texto"],
-            bg=CORES["painel"],
+            bg=fundo,
             wraplength=290,
             justify="left",
         ).grid(row=1, column=1, columnspan=2, sticky="w", pady=(2, 0))
         detalhe = compromisso["quando"].capitalize()
         if compromisso["recorrente"]:
-            detalhe += f" · {compromisso['repeticao_texto']}"
-        tk.Label(corpo, text=detalhe, font=(FONTE, 9), fg=CORES["texto_suave"], bg=CORES["painel"]).grid(
+            detalhe += f", {compromisso['repeticao_texto']}"
+        tk.Label(corpo, text=detalhe, font=F_PEQUENA, fg=CORES["texto_suave"], bg=fundo).grid(
             row=2, column=1, columnspan=2, sticky="w"
         )
         resumo = v.remover_links(compromisso.get("descricao", "").split("\n")[0])
@@ -76,23 +75,27 @@ class JanelaAviso:
             tk.Label(
                 corpo,
                 text=resumo,
-                font=(FONTE, 9),
+                font=F_TEXTO,
                 fg=CORES["texto"],
-                bg=CORES["painel"],
+                bg=fundo,
                 wraplength=290,
                 justify="left",
             ).grid(row=3, column=1, columnspan=2, sticky="w", pady=(6, 0))
 
-        botoes = tk.Frame(corpo, bg=CORES["painel"])
-        botoes.grid(row=4, column=0, columnspan=3, sticky="e", pady=(12, 0))
+        botoes = tk.Frame(corpo, bg=fundo)
+        botoes.grid(row=4, column=0, columnspan=3, sticky="e", pady=(14, 0))
         self.btn_link: ttk.Button | None = None
         if compromisso.get("link"):
-            self.btn_link = ttk.Button(botoes, text="Abrir link", style="Sapo.TButton", command=self.abrir_link)
+            self.btn_link = ttk.Button(botoes, text="Abrir link", style="PequenoSapo.TButton", command=self.abrir_link)
             self.btn_link.pack(side="left")
-            ttk.Button(botoes, text="Concluir", command=self.concluir).pack(side="left", padx=(6, 0))
+            ttk.Button(botoes, text="Concluir", style="Pequeno.TButton", command=self.concluir).pack(
+                side="left", padx=(6, 0)
+            )
         else:
-            ttk.Button(botoes, text="Concluir", style="Sapo.TButton", command=self.concluir).pack(side="left")
-        ttk.Button(botoes, text=f"Adiar {MINUTOS_ADIAR} min", command=self.adiar).pack(side="left", padx=(6, 0))
+            ttk.Button(botoes, text="Concluir", style="PequenoSapo.TButton", command=self.concluir).pack(side="left")
+        ttk.Button(botoes, text=f"Adiar {MINUTOS_ADIAR} min", style="Pequeno.TButton", command=self.adiar).pack(
+            side="left", padx=(6, 0)
+        )
 
     def tamanho(self) -> tuple[int, int]:
         self.top.update_idletasks()
@@ -101,14 +104,20 @@ class JanelaAviso:
     def mover(self, x: int, y: int, animar: bool = False) -> None:
         primeira_vez = self._x is None
         self._x, self._y = x, y
-        if primeira_vez and animar:
-            self.top.geometry(f"+{x + 60}+{y}")
-            self.top.deiconify()
-            self._deslizar(0)
+        if not primeira_vez:
+            self.top.geometry(f"+{x}+{y}")
             return
-        self.top.geometry(f"+{x}+{y}")
-        if primeira_vez:
-            self.top.deiconify()
+        # aparece invisível, ganha cantos redondos e a borda colorida, e só então surge
+        self.top.geometry(f"+{x + 60 if animar else x}+{y}")
+        self.top.attributes("-alpha", 0.0)
+        self.top.deiconify()
+        self.top.update_idletasks()
+        if not win.pintar_moldura(self.top, borda=self.cor):
+            # Windows 10: sem cantos redondos do sistema, a borda fica por conta do Tk
+            self.corpo.configure(highlightthickness=2, highlightbackground=self.cor)
+        self.top.attributes("-alpha", 1.0)
+        if animar:
+            self._deslizar(0)
 
     def _deslizar(self, passo: int, passos: int = 8) -> None:
         """Um pulinho de entrada (uma vez só; nada fica animando depois)."""

@@ -103,6 +103,14 @@ class TestListar(Base):
         self.assertEqual(resultado["total"], 8)
         self.assertEqual(sum(c["titulo"] == "Microsoft Rewards" for c in resultado["compromissos"]), 7)
 
+    def test_limite_da_listagem(self):
+        self.rewards()
+        padrao = self.listar(inicio="2026-12-10", fim="2027-12-31")  # o servidor MCP corta em 200
+        self.assertEqual((padrao["total"], padrao["truncado"]), (servico.LIMITE_LISTAGEM, True))
+        calendario = self.listar(inicio="2026-12-10", fim="2027-12-31", limite=1000)  # o app pede mais
+        self.assertEqual((calendario["total"], calendario["truncado"]), (387, False))
+        self.assertEqual(self.listar(inicio="2026-12-10", fim="2026-12-16", limite=3)["total"], 3)
+
     def test_filtro_de_atrasados_e_concluidos(self):
         self.rewards()
         dentista = self.criar("Dentista", "2026-12-10T09:00")["compromisso"]

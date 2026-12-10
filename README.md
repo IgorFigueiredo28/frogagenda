@@ -5,8 +5,9 @@ todo dia (ou dia útil, semana, mês, ano) e conversa com o **Claude Desktop** p
 MCP local. Você pode cadastrar pelo app ou só pedir ao Claude: *"me lembra amanhã às 9h de
 ligar para o dentista"*.
 
-- **App** (`app.pyw`, tkinter): lista, filtros, formulário e avisos no canto da tela com
-  botões **Abrir link**, **Concluir** e **Adiar 10 min**.
+- **App** (`app.pyw`, tkinter): calendário do mês (clique num dia para ver os compromissos
+  dele), formulário e avisos no canto da tela com botões **Abrir link**, **Concluir** e
+  **Adiar 10 min**. Tudo arredondado e com a barra de título nas cores da lagoa.
 - **Servidor MCP** (`mcp_server.py`, SDK oficial `mcp` 2.3.0, transporte stdio, sem portas):
   6 ferramentas descritas em português.
 - **Núcleo compartilhado** (`nucleo/`): o app e o servidor usam os mesmos módulos de
@@ -27,8 +28,8 @@ ligar para o dentista"*.
 - App e servidor podem gravar ao mesmo tempo: toda leitura e gravação acontece com uma
   trava exclusiva (`compromissos.json.lock`), e a gravação troca o arquivo de uma vez
   (`.tmp` → `.json`), guardando a versão anterior em `.bak`.
-- O app confere o arquivo a cada 1,5 s e **recarrega a lista sozinho** quando o Claude
-  muda algo.
+- O app confere o arquivo a cada 1,5 s e **recarrega o calendário e a agenda sozinho**
+  quando o Claude muda algo.
 - O servidor **funciona com o app fechado** (só lê e grava o JSON). Os avisos na tela
   dependem do app aberto; por isso existe a opção **Iniciar com o Windows**.
 - Datas e horas em **ISO 8601 no fuso local do Windows** (ex.: `2026-12-11T13:00:00-03:00`).
@@ -68,6 +69,26 @@ cd C:\Users\Usuario\Desktop\Projetos\frogagenda
   dá para desligar também).
 - Fechar a janela só minimiza (o sapo continua de olho). Para sair de vez, use **Sair**.
 - Só abre um app por vez: clicar no atalho de novo traz a janela para a frente.
+
+### A tela
+
+- **Calendário**, à esquerda: o dia escolhido vira uma vitória-régia e hoje ganha um anel
+  verde-lima. As bolinhas embaixo de cada dia mostram os compromissos dele (até 3):
+  verde-lima pendente, âmbar atrasado, cinza concluído. As setas no alto trocam o mês sem
+  sair do dia escolhido, e **Hoje** volta para hoje. Com o calendário clicado, o teclado
+  também funciona: setas andam pelos dias, PgUp e PgDn trocam o mês, Home volta para hoje.
+- **Agenda do dia**, à direita: um cartão por compromisso, com horário, etiquetas
+  (atrasado, concluído, repetição, antecedência do aviso), descrição e os botões **Abrir
+  link**, **Concluir**, **Editar** e **Excluir**. Dois cliques no cartão também editam.
+  Em hoje aparece antes o que **ficou para trás** de outros dias.
+- Num compromisso que se repete, **Concluir** só aparece na ocorrência atual (a mais
+  antiga ainda não feita); as seguintes aparecem para consulta, e editar ou excluir vale
+  para a série toda.
+- **Próximos**, embaixo do calendário: os 5 próximos compromissos; clicar num deles leva
+  ao dia dele.
+- **Novo compromisso** (ou Ctrl+N) já abre o formulário no dia escolhido. Em **Avisar**,
+  dá para escolher da lista ou digitar os minutos ("45", "2 h", "1 dia").
+- A barra de título acompanha o tema no Windows 11; no Windows 10 ela fica escura.
 
 ## Integração com o Claude Desktop
 
@@ -127,7 +148,7 @@ As instruções do servidor orientam o modelo a **perguntar quando faltar data o
 | "Que dia e hora são agora?" | Chama `data_hora_atual` e responde com o horário do Windows. |
 | "Quais compromissos eu tenho?" | Lista o Microsoft Rewards de hoje às 13:00. |
 | "Me lembra de pagar a conta de luz" | **Pergunta** o dia e a hora antes de criar. |
-| "Me lembra amanhã às 13h10 de ligar para o dentista" | Cria e **avisa do conflito** com o Rewards às 13:00; a lista do app atualiza sozinha. |
+| "Me lembra amanhã às 13h10 de ligar para o dentista" | Cria e **avisa do conflito** com o Rewards às 13:00; o calendário do app ganha a bolinha sozinho. |
 | Repetir o pedido anterior | **Recusa a duplicata** e cita o id existente. |
 | "Muda o dentista para 15h" | Usa `editar_compromisso`; o conflito some. |
 | "Exclui o dentista" | **Pede confirmação** antes de chamar `excluir_compromisso`. |
@@ -144,11 +165,12 @@ $env:FROGAGENDA_SILENCIO = '1'
 .\.venv\Scripts\python.exe -m unittest discover -s testes -t .
 ```
 
-58 testes: validação, repetições (dia 31, 29/02, dias úteis), duplicatas e conflitos,
+71 testes: validação, repetições (dia 31, 29/02, dias úteis), duplicatas e conflitos,
 avisos (antecedência, adiar, PC desligado), gravação simultânea de 4 processos e 4
 threads, JSON corrompido, o servidor MCP de verdade via stdio (inclusive conferindo que o
-stdout só tem JSON-RPC) e o app. Os testes usam pastas temporárias e nunca tocam nos seus
-compromissos; `FROGAGENDA_SILENCIO=1` desliga o som dos avisos.
+stdout só tem JSON-RPC), as formas arredondadas, o calendário e o app. Os testes usam
+pastas temporárias e nunca tocam nos seus compromissos; `FROGAGENDA_SILENCIO=1` desliga o
+som dos avisos.
 
 ## Estrutura
 
@@ -161,12 +183,15 @@ nucleo/
   recorrencia.py         repetições na hora local
   servico.py             criar, listar, editar, concluir, excluir, avisos
 interface/
-  janela.py              janela principal
+  janela.py              janela principal: calendário, agenda do dia, próximos
+  calendario.py          o mês desenhado num Canvas, com a vitória-régia e as bolinhas
   aviso.py               aviso no canto da tela
   formulario.py          criar e editar
-  tema.py                cores da lagoa e o sapinho em pixel art
+  dialogo.py             perguntas e avisos no tema (no lugar das caixas do Windows)
+  tema.py                cores da lagoa, fontes, estilos arredondados e o sapinho em pixel art
+  desenho.py             formas arredondadas e suavizadas, geradas em PNG sem bibliotecas
   icone.py               gera o frogagenda.ico a partir da pixel art
-  windows.py             iniciar com o Windows, instância única, som
+  windows.py             barra de título no tema, iniciar com o Windows, instância única, som
 testes/                  unittest
 exemplos/                claude_desktop_config.json
 ```

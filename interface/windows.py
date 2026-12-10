@@ -1,4 +1,4 @@
-"""Integração com o Windows: iniciar com o Windows, instância única, ícone, som e área de trabalho.
+"""Integração com o Windows: iniciar com o Windows, instância única, moldura, som e área de trabalho.
 
 Iniciar com o Windows usa a chave Run do próprio usuário (a mesma que Discord e
 Spotify usam), sem tarefa agendada nem processo escondido: o app abre
@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import tkinter as tk
 from pathlib import Path
 
 from nucleo import armazenamento
@@ -18,6 +19,87 @@ CHAVE_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NOME_NA_INICIALIZACAO = "FrogAgenda"
 APP_ID = "FrogAgenda.Sapo.1"
 EH_WINDOWS = os.name == "nt"
+
+# Atributos do gerenciador de janelas (DWM). Os de número 33 a 36 existem a partir do Windows 11.
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWA_BORDER_COLOR = 34
+DWMWA_CAPTION_COLOR = 35
+DWMWA_TEXT_COLOR = 36
+CANTOS_REDONDOS = 2
+
+
+def _colorref(cor: str) -> int:
+    """#RRGGBB no formato do Windows (0x00BBGGRR)."""
+    valor = cor.lstrip("#")
+    r, g, b = int(valor[0:2], 16), int(valor[2:4], 16), int(valor[4:6], 16)
+    return r | (g << 8) | (b << 16)
+
+
+def pintar_moldura(
+    janela: tk.Misc, *, borda: str, barra: str | None = None, texto: str | None = None, cantos: int = CANTOS_REDONDOS
+) -> bool:
+    """Pinta a barra de título e a borda com as cores do app e arredonda os cantos.
+
+    Vale para a janela já mostrada (antes disso o Windows ainda não criou a
+    moldura). No Windows 10 o sistema ignora as cores e os cantos; fica só o
+    modo escuro da barra. Devolve True se o Windows aceitou alguma coisa.
+    """
+    if not EH_WINDOWS:
+        return False
+    try:
+        hwnd = int(janela.wm_frame(), 16)
+    except (ValueError, tk.TclError):
+        return False
+    from ctypes import wintypes
+
+    definir = ctypes.windll.dwmapi.DwmSetWindowAttribute
+    atributos = [(DWMWA_WINDOW_CORNER_PREFERENCE, cantos), (DWMWA_BORDER_COLOR, _colorref(borda))]
+    if barra:
+        atributos += [(DWMWA_USE_IMMERSIVE_DARK_MODE, 1), (DWMWA_CAPTION_COLOR, _colorref(barra))]
+    if texto:
+        atributos.append((DWMWA_TEXT_COLOR, _colorref(texto)))
+    aceitou = False
+    for atributo, valor in atributos:
+        dado = ctypes.c_int(valor)
+        resultado = definir(
+            wintypes.HWND(hwnd), wintypes.DWORD(atributo), ctypes.byref(dado), wintypes.DWORD(ctypes.sizeof(dado))
+        )
+        aceitou = aceitou or resultado == 0
+    return aceitou
+
+
+def acompanhar_moldura(janela: tk.Misc, **cores) -> None:
+    """Pinta a moldura agora e de novo sempre que a janela reaparecer (o Tk às vezes a recria)."""
+
+    def ao_aparecer(evento: tk.Event) -> None:
+        if evento.widget is janela:
+            pintar_moldura(janela, **cores)
+
+    janela.bind("<Map>", ao_aparecer, add="+")
+    if janela.winfo_ismapped():
+        pintar_moldura(janela, **cores)
+
+
+class JanelaTcl:
+    """Janela criada pelo próprio Tcl, sem objeto do tkinter (como a lista aberta do combobox)."""
+
+    def __init__(self, widget: tk.Misc, caminho: str):
+        self.widget = widget
+        self.caminho = str(caminho)
+
+    def wm_frame(self) -> str:
+        return self.widget.tk.call("wm", "frame", self.caminho)
+
+
+def arredondar_lista(combobox: tk.Misc, **cores) -> None:
+    """Cantos redondos e borda na lista que abre embaixo de um combobox."""
+    if not EH_WINDOWS:
+        return
+    caminho = combobox.tk.call("ttk::combobox::PopdownWindow", str(combobox))
+    janela = JanelaTcl(combobox, caminho)
+    comando = combobox.register(lambda *_: pintar_moldura(janela, **cores))
+    combobox.tk.call("bind", caminho, "<Map>", "+" + comando)
 
 
 def preparar_processo() -> None:

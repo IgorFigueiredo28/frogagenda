@@ -331,7 +331,14 @@ def listar(
     *,
     caminho: str | Path | None = None,
     agora: datetime | None = None,
+    limite: int = LIMITE_LISTAGEM,
 ) -> dict[str, Any]:
+    """Compromissos do período, em ordem de horário.
+
+    Com `fim`, os que se repetem aparecem uma vez por ocorrência no período;
+    sem `fim`, cada um aparece uma vez, na ocorrência atual. `limite` corta a
+    lista (o servidor MCP usa o padrão; o calendário do app pede mais).
+    """
     agora = agora or v.agora()
     filtro = v.validar_status_filtro(status)
     de = v.interpretar_limite(inicio, fim=False, campo="inicio")
@@ -348,15 +355,15 @@ def listar(
         if concluido or c.get("repeticao", "nenhuma") == "nenhuma" or ate is None:
             ocorrencias = list(_ocorrencias(c, de, ate, limite=1))
         else:
-            ocorrencias = list(_ocorrencias(c, de, ate, limite=LIMITE_LISTAGEM + 1))
+            ocorrencias = list(_ocorrencias(c, de, ate, limite=limite + 1))
         for ocorrencia in ocorrencias:
             item = publico(c, agora, ocorrencia)
             if filtro == "atrasado" and item["status"] != "atrasado":
                 continue
             itens.append((ocorrencia, item))
     itens.sort(key=lambda par: (par[0], par[1]["titulo"].casefold()))
-    truncado = len(itens) > LIMITE_LISTAGEM
-    lista = [item for _, item in itens[:LIMITE_LISTAGEM]]
+    truncado = len(itens) > limite
+    lista = [item for _, item in itens[:limite]]
     return {
         "agora": v.iso(agora),
         "filtro": {

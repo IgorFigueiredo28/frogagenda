@@ -4,7 +4,7 @@ import os
 import tempfile
 import tkinter as tk
 import unittest
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tkinter import ttk
 from unittest import mock
@@ -21,6 +21,10 @@ def widgets(raiz):
     for filho in raiz.winfo_children():
         yield filho
         yield from widgets(filho)
+
+
+def dia_de(item: dict) -> date:
+    return datetime.fromisoformat(item["data_hora"]).date()
 
 
 class TestApp(unittest.TestCase):
@@ -41,6 +45,8 @@ class TestApp(unittest.TestCase):
         self.root.withdraw()
         self.app = janela.AppFrogAgenda(self.root, self.arquivo, timers=False)
         self.root.update()
+        self.rewards = self.item("Microsoft Rewards")
+        self.dentista = self.item("Dentista")
 
     def tearDown(self):
         for aviso in list(self.app.avisos_abertos):
@@ -48,20 +54,73 @@ class TestApp(unittest.TestCase):
         self.root.destroy()
         self._pasta.cleanup()
 
-    def test_lista_filtros_e_detalhes(self):
-        linhas = self.app.tree.get_children()
-        self.assertEqual(len(linhas), 2)
-        self.assertEqual(self.app.botoes_filtro["pendente"][0].cget("text"), "Pendentes (2)")
-        self.assertEqual(self.app.botoes_filtro["atrasado"][0].cget("text"), "Atrasados (1)")
-        rewards = next(i for i in linhas if self.app.itens[i]["titulo"] == "Microsoft Rewards")
-        self.app.tree.selection_set(rewards)
+    def item(self, titulo: str) -> dict:
+        return next(i for i in self.app.todos if i["titulo"] == titulo)
+
+    def cartao(self, titulo: str):
+        return next(c for c in self.app.cartoes if c.item["titulo"] == titulo)
+
+    def titulos_na_agenda(self) -> list[str]:
+        return [c.item["titulo"] for c in self.app.cartoes]
+
+    def test_dia_escolhido_mostra_os_compromissos(self):
+        app = self.app
+        app.escolher_dia(dia_de(self.rewards))
         self.root.update()
-        self.assertEqual(self.app.lbl_det_titulo.cget("text"), "Microsoft Rewards")
-        self.assertTrue(self.app.btn_link.grid_info())  # botão "Abrir link" aparece
-        self.app.filtro.set("concluido")
-        self.app._preencher_lista()
-        self.assertEqual(self.app.tree.get_children(), ())
-        self.assertTrue(self.app.lbl_vazio.place_info())
+        rewards = self.cartao("Microsoft Rewards")
+        self.assertEqual(list(rewards.botoes), ["Abrir link", "Concluir", "Editar", "Excluir"])
+        self.assertEqual(app.calendario.escolhido, dia_de(self.rewards))
+
+        # no dia do dentista o Rewards também aparece (todo dia), mas sem "Concluir":
+        # o núcleo só conclui a ocorrência atual de uma repetição
+        app.escolher_dia(dia_de(self.dentista))
+        self.root.update()
+        self.assertEqual(set(self.titulos_na_agenda()), {"Dentista", "Microsoft Rewards"})
+        self.assertNotIn("Concluir", self.cartao("Microsoft Rewards").botoes)
+        self.assertIn("Concluir", self.cartao("Dentista").botoes)
+        self.assertIn("pendente", app.calendario.marcas[dia_de(self.dentista)])
+        self.assertTrue(app.lbl_resumo.cget("text").endswith("com 2 compromissos"))
+
+    def test_dia_vazio_e_navegacao_do_calendario(self):
+        app = self.app
+        passado = dia_de(self.rewards) - timedelta(days=10)
+        app.calendario.escolher(passado)  # como um clique no calendário
+        self.root.update()
+        self.assertEqual(app.dia, passado)
+        self.assertEqual(app.cartoes, [])
+        self.assertTrue(app.vazio.place_info())
+        self.assertEqual(app.lbl_vazio.cget("text"), "Nenhum compromisso neste dia.")
+
+        mes = (app.calendario.ano, app.calendario.mes)
+        app.calendario.mudar_mes(1)
+        self.assertNotEqual((app.calendario.ano, app.calendario.mes), mes)
+        self.assertEqual(app.dia, passado)  # mudar o mês não muda o dia da agenda
+        app.calendario.ir_para_hoje()
+        self.assertEqual(app.dia, date.today())
+        self.assertEqual((app.calendario.ano, app.calendario.mes), (date.today().year, date.today().month))
+
+    def test_hoje_mostra_o_que_ficou_para_tras(self):
+        quando = (v.agora() - timedelta(days=2)).replace(hour=10, minute=0, second=0)
+        servico.criar("Renovar a CNH", quando, caminho=self.arquivo, agora=quando - timedelta(hours=1))
+        self.app.recarregar(selecionar=date.today())
+        self.root.update()
+        self.assertIn("Renovar a CNH", [i["titulo"] for i in self.app.para_tras])
+        self.assertIn("Renovar a CNH", self.titulos_na_agenda())
+        self.assertIn("para trás", self.app.lbl_resumo.cget("text"))
+
+        self.cartao("Renovar a CNH").botoes["Concluir"].invoke()
+        self.root.update()
+        self.assertNotIn("Renovar a CNH", [i["titulo"] for i in self.app.para_tras])
+        self.assertEqual(self.item("Renovar a CNH")["status"], "concluido")
+
+    def test_excluir_pergunta_antes(self):
+        with mock.patch.object(janela.dialogo, "confirmar", return_value=False) as pergunta:
+            self.app.excluir(self.dentista)
+        pergunta.assert_called_once()
+        self.assertIn("Dentista", [i["titulo"] for i in self.app.todos])
+        with mock.patch.object(janela.dialogo, "confirmar", return_value=True):
+            self.app.excluir(self.dentista)
+        self.assertNotIn("Dentista", [i["titulo"] for i in self.app.todos])
 
     def test_aviso_com_link_concluir(self):
         devidos = servico.verificar_avisos(caminho=self.arquivo)
@@ -74,7 +133,7 @@ class TestApp(unittest.TestCase):
         botoes = [w.cget("text") for w in widgets(aviso.top) if isinstance(w, ttk.Button)]
         self.assertEqual(botoes, ["Abrir link", "Concluir", "Adiar 10 min"])
         textos = [w.cget("text") for w in widgets(aviso.top) if isinstance(w, tk.Label)]
-        self.assertIn("CROAC! ISSO FICOU PARA TRÁS", textos)
+        self.assertIn("Croac! Isso ficou para trás", textos)
         self.assertIn("Buscas e conjunto diário", textos)
         aviso.concluir()
         self.root.update()
@@ -85,7 +144,7 @@ class TestApp(unittest.TestCase):
 
     def test_formulario_cria_e_mostra_erros(self):
         alvo = v.agora() + timedelta(days=1, hours=3)
-        with mock.patch.object(janela.messagebox, "showinfo"):
+        with mock.patch.object(janela.dialogo, "informar"):
             form = Formulario(self.app)
             form.var_titulo.set("Pagar a conta de luz")
             form.var_data.set(alvo.strftime("%d/%m/%Y"))
@@ -93,17 +152,46 @@ class TestApp(unittest.TestCase):
             form.salvar()
             self.assertIn("Preencha a hora", form.lbl_erro.cget("text"))
             form.var_hora.set(alvo.strftime("%H:%M"))
-            form.var_antecedencia.set("30")
+            form.var_antecedencia.set("30 min antes")
             form.salvar()
             self.root.update()
-        titulos = [self.app.itens[i]["titulo"] for i in self.app.tree.get_children()]
-        self.assertIn("Pagar a conta de luz", titulos)
+        self.assertEqual(self.app.dia, alvo.date())  # a agenda pula para o dia do que foi criado
+        self.assertIn("Pagar a conta de luz", self.titulos_na_agenda())
+        self.assertEqual(self.item("Pagar a conta de luz")["antecedencia_min"], 30)
+
+    def test_formulario_comeca_no_dia_escolhido(self):
+        futuro = date.today() + timedelta(days=5)
+        self.app.escolher_dia(futuro)
+        form = Formulario(self.app)
+        self.assertEqual(form.var_data.get(), futuro.strftime("%d/%m/%Y"))
+        self.assertEqual(form.var_hora.get(), "09:00")
+        form.var_antecedencia.set("45")  # minutos digitados também valem
+        self.assertEqual(form._campos()["antecedencia_min"], 45)
+        form.top.destroy()
 
     def test_recarrega_quando_outro_programa_grava(self):
-        servico.criar("Criado pelo Claude", v.agora() + timedelta(days=3), caminho=self.arquivo)
+        criado = servico.criar("Criado pelo Claude", v.agora() + timedelta(days=3), caminho=self.arquivo)["compromisso"]
         self.app.checar_arquivo()
-        titulos = [self.app.itens[i]["titulo"] for i in self.app.tree.get_children()]
-        self.assertIn("Criado pelo Claude", titulos)
+        self.assertIn("Criado pelo Claude", [i["titulo"] for i in self.app.todos])
+        self.assertIn(dia_de(criado), self.app.calendario.marcas)
+        self.app.escolher_dia(dia_de(criado))
+        self.assertIn("Criado pelo Claude", self.titulos_na_agenda())
+
+
+class TestTextos(unittest.TestCase):
+    def test_titulo_e_resumo_do_dia(self):
+        hoje = date(2026, 12, 10)
+        self.assertEqual(janela.titulo_do_dia(hoje, hoje), "Quinta-feira, 10 de dezembro")
+        self.assertEqual(janela.titulo_do_dia(date(2027, 1, 1), hoje), "Sexta-feira, 1 de janeiro de 2027")
+        self.assertEqual(janela.resumo_do_dia(hoje, hoje, 1), "Hoje, com 1 compromisso")
+        self.assertEqual(janela.resumo_do_dia(date(2026, 12, 11), hoje, 0), "Amanhã, sem compromissos")
+        self.assertEqual(janela.resumo_do_dia(date(2026, 12, 15), hoje, 2), "Daqui a 5 dias, com 2 compromissos")
+        self.assertEqual(janela.resumo_do_dia(date(2026, 12, 7), hoje, 1), "Há 3 dias, com 1 compromisso")
+        self.assertEqual(
+            janela.resumo_do_dia(hoje, hoje, 0, 2), "Hoje, sem compromissos e 2 que ficaram para trás"
+        )
+        self.assertEqual(janela.dia_curto(date(2026, 12, 9), hoje), "ontem")
+        self.assertEqual(janela.dia_curto(date(2026, 12, 3), hoje), "qui, 03/12")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Janela principal do FrogAgenda (tkinter, tema de sapo)."""
+"""Janela principal do FrogAgenda: o calendário do mês e a agenda do dia escolhido."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 import sys
 import tkinter as tk
 import webbrowser
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -17,29 +18,82 @@ from nucleo import __version__, armazenamento, servico
 from nucleo import validacao as v
 from nucleo.erros import ErroFrogAgenda
 
+from . import dialogo
 from . import windows as win
 from .aviso import JanelaAviso
+from .calendario import MESES, Calendario, Marcas
 from .formulario import Formulario
 from .icone import ICONE, gerar_ico
-from .tema import CORES, FONTE, FONTE_SEMI, aplicar_estilo, imagem_sapo
+from .tema import (
+    CORES,
+    F_DIA,
+    F_FORTE,
+    F_HORA,
+    F_ITEM,
+    F_MARCA,
+    F_PEQUENA,
+    F_RELOGIO,
+    F_TEXTO,
+    MOLDURA,
+    aplicar_estilo,
+    imagem_sapo,
+)
 
 log = logging.getLogger("frogagenda.app")
 
 SCRIPT_APP = Path(__file__).resolve().parents[1] / "app.pyw"
 MAX_AVISOS_NA_TELA = 4
-FILTROS = (
-    ("pendente", "Pendentes"),
-    ("atrasado", "Atrasados"),
-    ("concluido", "Concluídos"),
-    ("todos", "Todos"),
-)
-ROTULO_STATUS = {"pendente": "pendente", "atrasado": "atrasado", "concluido": "concluído"}
-VAZIO_POR_FILTRO = {
-    "pendente": "Nada pendente. A lagoa está calma.\nClique em “+ Novo” ou peça ao Claude:\n“me lembra amanhã às 9h de ligar para o dentista”.",
-    "atrasado": "Nenhum atraso. Croac!",
-    "concluido": "Nada concluído ainda.",
-    "todos": "Nenhum compromisso ainda.\nClique em “+ Novo” ou peça ao Claude.",
-}
+MAX_PROXIMOS = 5
+LIMITE_DO_APP = 5000  # o calendário lista um mês inteiro de repetições
+DICA_VAZIO = "Clique em “Novo compromisso” ou peça ao Claude:\n“me lembra dia 12 às 9h de ligar para o dentista”."
+
+
+def dia_de(item: dict) -> date:
+    return datetime.fromisoformat(item["data_hora"]).date()
+
+
+def titulo_do_dia(dia: date, hoje: date) -> str:
+    texto = f"{v.DIAS_SEMANA[dia.weekday()]}, {dia.day} de {MESES[dia.month - 1]}"
+    if dia.year != hoje.year:
+        texto += f" de {dia.year}"
+    return texto[0].upper() + texto[1:]
+
+
+def resumo_do_dia(dia: date, hoje: date, quantos: int, para_tras: int = 0) -> str:
+    """'Hoje, com 2 compromissos', 'Amanhã, sem compromissos', 'Há 3 dias, com 1 compromisso'..."""
+    diferenca = (dia - hoje).days
+    if diferenca == 0:
+        quando = "Hoje"
+    elif diferenca == 1:
+        quando = "Amanhã"
+    elif diferenca == -1:
+        quando = "Ontem"
+    elif diferenca > 1:
+        quando = f"Daqui a {diferenca} dias"
+    else:
+        quando = f"Há {-diferenca} dias"
+    texto = f"{quando}, sem compromissos" if quantos == 0 else f"{quando}, com {quantos} compromisso{'s' * (quantos > 1)}"
+    if para_tras:
+        texto += f" e {para_tras} que ficou para trás" if para_tras == 1 else f" e {para_tras} que ficaram para trás"
+    return texto
+
+
+def dia_curto(dia: date, hoje: date) -> str:
+    diferenca = (hoje - dia).days
+    if diferenca == 1:
+        return "ontem"
+    if diferenca == 2:
+        return "anteontem"
+    return f"{v.DIAS_CURTOS[dia.weekday()]}, {dia:%d/%m}"
+
+
+@dataclass
+class Cartao:
+    """Um compromisso desenhado na agenda do dia."""
+
+    item: dict
+    quadro: ttk.Frame
+    botoes: dict[str, ttk.Button] = field(default_factory=dict)
 
 
 class AppFrogAgenda:
@@ -57,16 +111,26 @@ class AppFrogAgenda:
         self.instancia = instancia
         self.config = armazenamento.ler_config(self.caminho)
         self.silencio = os.environ.get("FROGAGENDA_SILENCIO") == "1"
-        self.itens: dict[str, dict] = {}
-        self.todos: list[dict] = []
+        self.todos: list[dict] = []  # cada compromisso uma vez, na ocorrência atual
+        self.atual: dict[str, str] = {}  # id -> data_hora da ocorrência atual (a que o Concluir marca)
+        self.itens_do_dia: list[dict] = []
+        self.para_tras: list[dict] = []  # atrasados de dias anteriores, mostrados no dia de hoje
+        self.cartoes: list[Cartao] = []
         self.avisos_abertos: list[JanelaAviso] = []
         self.fila_avisos: list[dict] = []
         self._assinatura = None
         self._mensagem_id: str | None = None
+        self._desenhado: tuple | None = None  # o que a agenda mostra agora, para não redesenhar à toa
+        self.hoje = date.today()
+        self.dia = self.hoje
 
+        # a janela nasce invisível: assim a barra de título já aparece pintada, sem piscar branco
+        sem_piscar = root.state() == "normal" and not root.winfo_ismapped()
+        if sem_piscar:
+            root.attributes("-alpha", 0.0)
         root.title("FrogAgenda")
-        root.geometry("960x620")
-        root.minsize(780, 500)
+        root.geometry("1100x730")
+        root.minsize(940, 660)
         aplicar_estilo(root)
         self.sapo_titulo = imagem_sapo(root, 3)
         self.sapo_aviso = imagem_sapo(root, 3)
@@ -74,7 +138,6 @@ class AppFrogAgenda:
         self.sapo_vazio = imagem_sapo(root, 5)
         self._definir_icone()
 
-        self.filtro = tk.StringVar(value="pendente")
         self.var_inicio = tk.BooleanVar(value=win.inicia_com_windows())
         self.var_som = tk.BooleanVar(value=bool(self.config.get("som", True)))
         self._montar()
@@ -82,7 +145,14 @@ class AppFrogAgenda:
         root.protocol("WM_DELETE_WINDOW", self.ao_fechar)
         root.report_callback_exception = self._erro_inesperado
         self.recarregar()
-        if minimizado:
+        win.acompanhar_moldura(root, **MOLDURA)
+        if sem_piscar:
+            root.update_idletasks()
+            win.pintar_moldura(root, **MOLDURA)
+            if minimizado:
+                root.iconify()
+            root.attributes("-alpha", 1.0)
+        elif minimizado:
             root.iconify()
         if timers:
             root.after(1500, self._vigiar_arquivo)
@@ -101,282 +171,353 @@ class AppFrogAgenda:
 
     def _montar(self) -> None:
         root = self.root
+        fundo, painel = CORES["fundo"], CORES["painel"]
 
-        topo = tk.Frame(root, bg=CORES["fundo"], padx=22, pady=16)
+        topo = tk.Frame(root, bg=fundo, padx=26, pady=14)
         topo.pack(side="top", fill="x")
-        tk.Label(topo, image=self.sapo_titulo, bg=CORES["fundo"]).pack(side="left")
-        textos = tk.Frame(topo, bg=CORES["fundo"])
-        textos.pack(side="left", padx=14)
-        tk.Label(textos, text="FrogAgenda", font=(FONTE_SEMI, 20), fg=CORES["lima"], bg=CORES["fundo"]).pack(
-            anchor="w"
-        )
+        tk.Label(topo, image=self.sapo_titulo, bg=fundo).pack(side="left")
+        marca = tk.Frame(topo, bg=fundo)
+        marca.pack(side="left", padx=14)
+        tk.Label(marca, text="FrogAgenda", font=F_MARCA, fg=CORES["lima"], bg=fundo).pack(anchor="w")
         tk.Label(
-            textos,
-            text="Croac! Seus compromissos, sem perder nenhum pulo.",
-            font=(FONTE, 10),
-            fg=CORES["texto_suave"],
-            bg=CORES["fundo"],
+            marca, text="Croac! Seus compromissos, sem perder nenhum pulo.", font=F_TEXTO, fg=CORES["texto_suave"], bg=fundo
         ).pack(anchor="w")
-        self.lbl_relogio = tk.Label(topo, font=(FONTE, 10), fg=CORES["texto_suave"], bg=CORES["fundo"])
-        self.lbl_relogio.pack(side="right", anchor="n")
+        relogio = tk.Frame(topo, bg=fundo)
+        relogio.pack(side="right")
+        self.lbl_relogio = tk.Label(relogio, font=F_RELOGIO, fg=CORES["texto"], bg=fundo)
+        self.lbl_relogio.pack(anchor="e")
+        self.lbl_data_hoje = tk.Label(relogio, font=F_PEQUENA, fg=CORES["texto_suave"], bg=fundo)
+        self.lbl_data_hoje.pack(anchor="e")
 
-        barra = tk.Frame(root, bg=CORES["fundo"], padx=22)
-        barra.pack(side="top", fill="x", pady=(0, 12))
-        ttk.Button(barra, text="+  Novo", style="Sapo.TButton", command=self.novo).pack(side="left")
-        self.btn_editar = ttk.Button(barra, text="Editar", command=self.editar)
-        self.btn_editar.pack(side="left", padx=(8, 0))
-        self.btn_concluir = ttk.Button(barra, text="Concluir", command=self.concluir)
-        self.btn_concluir.pack(side="left", padx=(8, 0))
-        self.btn_excluir = ttk.Button(barra, text="Excluir", style="Perigo.TButton", command=self.excluir)
-        self.btn_excluir.pack(side="left", padx=(8, 0))
-
-        filtros = tk.Frame(barra, bg=CORES["painel"], highlightthickness=1, highlightbackground=CORES["borda"])
-        filtros.pack(side="right")
-        self.botoes_filtro: dict[str, tuple[tk.Radiobutton, str]] = {}
-        for valor, rotulo in FILTROS:
-            botao = tk.Radiobutton(
-                filtros,
-                text=rotulo,
-                value=valor,
-                variable=self.filtro,
-                indicatoron=False,
-                command=self._preencher_lista,
-                font=(FONTE, 10),
-                bg=CORES["painel"],
-                fg=CORES["texto"],
-                selectcolor=CORES["sapo_escuro"],
-                activebackground=CORES["borda"],
-                activeforeground=CORES["branco"],
-                relief="flat",
-                offrelief="flat",
-                bd=0,
-                highlightthickness=0,
-                padx=12,
-                pady=5,
-                cursor="hand2",
-            )
-            botao.pack(side="left")
-            self.botoes_filtro[valor] = (botao, rotulo)
-
-        rodape = tk.Frame(root, bg=CORES["fundo"], padx=22, pady=12)
+        rodape = tk.Frame(root, bg=fundo, padx=26, pady=12)
         rodape.pack(side="bottom", fill="x")
         # os controles da direita entram primeiro, para o texto de status nunca espremê-los
         ttk.Button(rodape, text="Sair", command=self.sair).pack(side="right")
         ttk.Checkbutton(rodape, text="Som nos avisos", variable=self.var_som, command=self._alternar_som).pack(
-            side="right", padx=12
+            side="right", padx=(0, 22)
         )
         ttk.Checkbutton(
             rodape, text="Iniciar com o Windows", variable=self.var_inicio, command=self._alternar_inicio
-        ).pack(side="right")
-        self.lbl_status = tk.Label(rodape, font=(FONTE, 9), fg=CORES["texto_suave"], bg=CORES["fundo"], anchor="w")
+        ).pack(side="right", padx=(0, 18))
+        self.lbl_status = tk.Label(rodape, font=F_PEQUENA, fg=CORES["texto_suave"], bg=fundo, anchor="w")
         self.lbl_status.pack(side="left", fill="x", expand=True, padx=(0, 12))
 
-        self.detalhes = tk.Frame(
-            root, bg=CORES["painel"], padx=16, pady=12, highlightthickness=1, highlightbackground=CORES["borda"]
-        )
-        self.detalhes.pack(side="bottom", fill="x", padx=22, pady=(12, 0))
-        self.detalhes.columnconfigure(0, weight=1)
-        self.lbl_det_titulo = tk.Label(
-            self.detalhes, font=(FONTE_SEMI, 12), fg=CORES["texto"], bg=CORES["painel"], anchor="w", justify="left"
-        )
-        self.lbl_det_titulo.grid(row=0, column=0, sticky="w")
-        self.lbl_det_info = tk.Label(
-            self.detalhes, font=(FONTE, 9), fg=CORES["texto_suave"], bg=CORES["painel"], anchor="w", justify="left"
-        )
-        self.lbl_det_info.grid(row=1, column=0, sticky="w")
-        self.lbl_det_desc = tk.Label(
-            self.detalhes,
-            font=(FONTE, 10),
-            fg=CORES["texto"],
-            bg=CORES["painel"],
-            anchor="w",
-            justify="left",
-            wraplength=760,
-        )
-        self.lbl_det_desc.grid(row=2, column=0, sticky="w", pady=(6, 0))
-        self.btn_link = ttk.Button(self.detalhes, text="Abrir link", style="Sapo.TButton", command=self.abrir_link)
-        self.btn_link.grid(row=0, column=1, rowspan=2, sticky="e")
+        corpo = tk.Frame(root, bg=fundo, padx=26)
+        corpo.pack(side="top", fill="both", expand=True, pady=(2, 0))
+        corpo.rowconfigure(0, weight=1)
+        corpo.columnconfigure(1, weight=1)
 
-        meio = tk.Frame(root, bg=CORES["fundo"], padx=22)
-        meio.pack(side="top", fill="both", expand=True)
-        meio.rowconfigure(0, weight=1)
-        meio.columnconfigure(0, weight=1)
-        colunas = ("quando", "titulo", "repeticao", "aviso", "status")
-        self.tree = ttk.Treeview(meio, columns=colunas, show="headings", selectmode="browse")
-        for coluna, texto, largura, estica in (
-            ("quando", "Quando", 200, False),
-            ("titulo", "Compromisso", 300, True),
-            ("repeticao", "Repete", 170, False),
-            ("aviso", "Aviso", 120, False),
-            ("status", "Status", 100, False),
-        ):
-            self.tree.heading(coluna, text=texto, anchor="w")
-            self.tree.column(coluna, width=largura, minwidth=80, stretch=estica, anchor="w")
-        rolagem = ttk.Scrollbar(meio, orient="vertical", command=self.tree.yview)
+        # esquerda: o mês e os próximos compromissos
+        esquerda = tk.Frame(corpo, bg=fundo)
+        esquerda.grid(row=0, column=0, sticky="ns", padx=(0, 26))
+        self.calendario = Calendario(esquerda, ao_escolher=self.escolher_dia, buscar_marcas=self._marcas)
+        self.calendario.quadro.pack(side="top", fill="x")
+        proximos = ttk.Frame(esquerda, style="Cartao.TFrame", padding=(22, 16, 22, 10))
+        proximos.pack(side="top", fill="both", expand=True, pady=(14, 0))
+        tk.Label(proximos, text="Próximos", font=F_FORTE, fg=CORES["texto"], bg=painel).pack(anchor="w")
+        self.lista_proximos = tk.Frame(proximos, bg=painel)
+        self.lista_proximos.pack(side="top", fill="both", expand=True, pady=(10, 0))
+
+        # direita: a agenda do dia escolhido
+        direita = tk.Frame(corpo, bg=fundo)
+        direita.grid(row=0, column=1, sticky="nsew")
+        cabecalho = tk.Frame(direita, bg=fundo)
+        cabecalho.pack(side="top", fill="x", pady=(0, 14))
+        ttk.Button(cabecalho, text="+  Novo compromisso", style="Sapo.TButton", command=self.novo).pack(
+            side="right", anchor="n", pady=(6, 0)
+        )
+        self.lbl_dia = tk.Label(cabecalho, font=F_DIA, fg=CORES["texto"], bg=fundo, anchor="w")
+        self.lbl_dia.pack(anchor="w")
+        self.lbl_resumo = tk.Label(cabecalho, font=F_TEXTO, fg=CORES["texto_suave"], bg=fundo, anchor="w")
+        self.lbl_resumo.pack(anchor="w")
+
+        area = tk.Frame(direita, bg=fundo)
+        area.pack(side="top", fill="both", expand=True)
+        area.rowconfigure(0, weight=1)
+        area.columnconfigure(0, weight=1)
+        self.rolagem = tk.Canvas(area, bg=fundo, highlightthickness=0, bd=0, yscrollincrement=12)
+        self.rolagem.grid(row=0, column=0, sticky="nsew")
+        barra = ttk.Scrollbar(area, orient="vertical", command=self.rolagem.yview)
+        barra.grid(row=0, column=1, sticky="ns", padx=(10, 0))
+        barra.grid_remove()
 
         def rolar(primeiro: str, ultimo: str) -> None:
             # a barra só aparece quando há mais compromissos do que cabem
             if float(primeiro) <= 0.0 and float(ultimo) >= 1.0:
-                rolagem.grid_remove()
+                barra.grid_remove()
             else:
-                rolagem.grid()
-            rolagem.set(primeiro, ultimo)
+                barra.grid()
+            barra.set(primeiro, ultimo)
 
-        self.tree.configure(yscrollcommand=rolar)
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        rolagem.grid(row=0, column=1, sticky="ns")
-        rolagem.grid_remove()
-        self.tree.tag_configure("atrasado", foreground=CORES["atrasado"])
-        self.tree.tag_configure("concluido", foreground=CORES["texto_suave"])
-        self.tree.tag_configure("hoje", font=(FONTE, 10, "bold"))
-        self.tree.bind("<<TreeviewSelect>>", lambda _evento: self._mostrar_detalhes())
-        self.tree.bind("<Double-1>", lambda _evento: self.editar())
-        self.tree.bind("<Return>", lambda _evento: self.editar())
-        self.tree.bind("<Delete>", lambda _evento: self.excluir())
-
-        self.lbl_vazio = tk.Label(
-            meio,
-            image=self.sapo_vazio,
-            compound="top",
-            font=(FONTE, 11),
-            fg=CORES["texto_suave"],
-            bg=CORES["painel"],
-            justify="center",
-            pady=12,
+        self.rolagem.configure(yscrollcommand=rolar)
+        self.lista = tk.Frame(self.rolagem, bg=fundo)
+        janela_lista = self.rolagem.create_window(0, 0, window=self.lista, anchor="nw")
+        self.lista.bind("<Configure>", lambda _evento: self._ajustar_rolagem())
+        self.rolagem.bind(
+            "<Configure>", lambda evento: (self.rolagem.itemconfigure(janela_lista, width=evento.width), self._ajustar_rolagem())
         )
+        root.bind_all("<MouseWheel>", self._rodinha)
+
+        self.vazio = tk.Frame(area, bg=fundo)
+        tk.Label(self.vazio, image=self.sapo_vazio, bg=fundo).pack()
+        self.lbl_vazio = tk.Label(self.vazio, font=F_TEXTO, fg=CORES["texto_suave"], bg=fundo, justify="center")
+        self.lbl_vazio.pack(pady=(12, 0))
+
+        root.bind("<Control-n>", lambda _evento: self.novo())
+        root.bind("<Control-N>", lambda _evento: self.novo())
 
     # --- dados -------------------------------------------------------------------------
 
-    def recarregar(self, selecionar: str | None = None) -> None:
-        selecionado = selecionar or self._selecionado_id()
+    def recarregar(self, selecionar: date | None = None) -> None:
         self._assinatura = armazenamento.assinatura(self.caminho)
         try:
-            resultado = servico.listar(status="todos", caminho=self.caminho)
+            resultado = servico.listar(status="todos", caminho=self.caminho, limite=LIMITE_DO_APP)
         except ErroFrogAgenda as erro:
             self._status(str(erro), erro=True, fixo=True)
             return
         self.todos = resultado["compromissos"]
-        contagem = {"pendente": 0, "atrasado": 0, "concluido": 0}
-        for item in self.todos:
-            contagem[item["status"]] += 1
-        totais = {
-            "pendente": contagem["pendente"] + contagem["atrasado"],
-            "atrasado": contagem["atrasado"],
-            "concluido": contagem["concluido"],
-            "todos": len(self.todos),
-        }
-        for valor, (botao, rotulo) in self.botoes_filtro.items():
-            botao.configure(text=f"{rotulo} ({totais[valor]})")
-        self._preencher_lista(selecionado)
+        self.atual = {item["id"]: item["data_hora"] for item in self.todos}
+        self.hoje = date.today()
+        if selecionar is not None:
+            self.dia = selecionar
+        self.calendario.escolhido = self.dia
+        if selecionar is not None:
+            self.calendario.ano, self.calendario.mes = self.dia.year, self.dia.month
+        self.calendario.atualizar(self.hoje)
+        self._preencher_dia()
+        self._preencher_proximos()
         self._atualizar_relogio()
         if self._mensagem_id is None:
             self._status_padrao()
 
-    def _preencher_lista(self, selecionado: str | None = None) -> None:
-        selecionado = selecionado or self._selecionado_id()
-        filtro = self.filtro.get()
-        visiveis = [
-            item
-            for item in self.todos
-            if filtro == "todos"
-            or item["status"] == filtro
-            or (filtro == "pendente" and item["status"] == "atrasado")
-        ]
-        self.itens = {item["id"]: item for item in visiveis}
-        self.tree.delete(*self.tree.get_children())
-        hoje = date.today()
-        for item in visiveis:
-            etiquetas = [item["status"]]
-            if item["status"] != "concluido" and datetime.fromisoformat(item["data_hora"]).date() == hoje:
-                etiquetas.append("hoje")
-            titulo = item["titulo"] + ("   ↗ link" if item.get("link") else "")
-            self.tree.insert(
-                "",
-                "end",
-                iid=item["id"],
-                values=(
-                    item["quando"].capitalize(),
-                    titulo,
-                    item["repeticao_texto"] if item["recorrente"] else "—",
-                    item["aviso"],
-                    ROTULO_STATUS[item["status"]],
-                ),
-                tags=etiquetas,
+    def _marcas(self, inicio: date, fim: date) -> Marcas:
+        """As bolinhas do calendário: a situação de cada compromisso, dia a dia."""
+        try:
+            resultado = servico.listar(
+                inicio=inicio.isoformat(), fim=fim.isoformat(), status="todos", caminho=self.caminho, limite=LIMITE_DO_APP
             )
-        if selecionado in self.itens:
-            self.tree.selection_set(selecionado)
-            self.tree.see(selecionado)
-        if visiveis:
-            self.lbl_vazio.place_forget()
-        else:
-            self.lbl_vazio.configure(text=VAZIO_POR_FILTRO[filtro])
-            self.lbl_vazio.place(relx=0.5, rely=0.55, anchor="center")
-        self._mostrar_detalhes()
+        except ErroFrogAgenda as erro:
+            log.warning("Não deu para marcar o calendário: %s", erro)
+            return {}
+        marcas: Marcas = {}
+        for item in resultado["compromissos"]:
+            marcas.setdefault(dia_de(item), []).append(item["status"])
+        return marcas
 
-    def _selecionado_id(self) -> str | None:
-        selecao = self.tree.selection() if hasattr(self, "tree") else ()
-        return selecao[0] if selecao else None
+    def escolher_dia(self, dia: date) -> None:
+        self.dia = dia
+        if self.calendario.escolhido != dia:
+            self.calendario.escolher(dia, avisar=False)
+        self._preencher_dia()
 
-    def _item_selecionado(self) -> dict | None:
-        return self.itens.get(self._selecionado_id())
+    def _pode_concluir(self, item: dict) -> bool:
+        """Só a ocorrência atual de uma repetição pode ser concluída (é ela que o núcleo marca)."""
+        return item["status"] != "concluido" and self.atual.get(item["id"]) == item["data_hora"]
 
-    def _mostrar_detalhes(self) -> None:
-        item = self._item_selecionado()
-        for botao in (self.btn_editar, self.btn_concluir, self.btn_excluir):
-            botao.state(["!disabled"] if item else ["disabled"])
-        if item and item["status"] == "concluido":
-            self.btn_concluir.state(["disabled"])
-        if not item:
-            self.lbl_det_titulo.configure(text="Nenhum compromisso selecionado")
-            self.lbl_det_info.configure(text="Clique num compromisso para ver os detalhes.")
-            self.lbl_det_desc.configure(text="")
-            self.btn_link.grid_remove()
+    # --- agenda do dia -------------------------------------------------------------------
+
+    def _preencher_dia(self) -> None:
+        dia, hoje = self.dia, self.hoje
+        try:
+            resultado = servico.listar(
+                inicio=dia.isoformat(), fim=dia.isoformat(), status="todos", caminho=self.caminho, limite=LIMITE_DO_APP
+            )
+        except ErroFrogAgenda as erro:
+            self._status(str(erro), erro=True)
             return
-        info = (
-            f"{item['quando'].capitalize()} · {item['repeticao_texto']} · "
-            f"aviso {item['aviso']} · {ROTULO_STATUS[item['status']]}"
-        )
-        self.lbl_det_titulo.configure(text=item["titulo"])
-        self.lbl_det_info.configure(text=info)
-        self.lbl_det_desc.configure(text=item["descricao"] or "Sem descrição.")
-        if item.get("link"):
-            self.btn_link.grid()
+        self.itens_do_dia = resultado["compromissos"]
+        self.para_tras = [i for i in self.todos if dia == hoje and i["status"] == "atrasado" and dia_de(i) < dia]
+        self.lbl_dia.configure(text=titulo_do_dia(dia, hoje))
+        self.lbl_resumo.configure(text=resumo_do_dia(dia, hoje, len(self.itens_do_dia), len(self.para_tras)))
+
+        def chave(item: dict) -> tuple:
+            return tuple(item.get(campo) for campo in ("id", "data_hora", "status", "titulo", "descricao", "aviso", "repeticao")) + (
+                self._pode_concluir(item),
+            )
+
+        desenho = (dia, hoje, tuple(map(chave, self.para_tras)), tuple(map(chave, self.itens_do_dia)))
+        if desenho == self._desenhado:
+            return  # nada mudou: não refaz os cartões (um clique no meio não se perde)
+        self._desenhado = desenho
+
+        for filho in self.lista.winfo_children():
+            filho.destroy()
+        self.cartoes = []
+        fundo = CORES["fundo"]
+        if self.para_tras:
+            tk.Label(self.lista, text="Ficou para trás", font=F_FORTE, fg=CORES["atrasado"], bg=fundo).pack(
+                anchor="w", pady=(0, 8)
+            )
+            for item in self.para_tras:
+                self._novo_cartao(item, mostrar_dia=True)
+            tk.Label(self.lista, text="Hoje", font=F_FORTE, fg=CORES["texto"], bg=fundo).pack(anchor="w", pady=(8, 8))
+            if not self.itens_do_dia:
+                tk.Label(
+                    self.lista, text="Nada mais marcado para hoje.", font=F_TEXTO, fg=CORES["texto_suave"], bg=fundo
+                ).pack(anchor="w")
+        for item in self.itens_do_dia:
+            self._novo_cartao(item)
+
+        if self.itens_do_dia or self.para_tras:
+            self.vazio.place_forget()
         else:
-            self.btn_link.grid_remove()
+            texto = "Nenhum compromisso neste dia."
+            if dia >= hoje:
+                texto += "\n" + DICA_VAZIO
+            self.lbl_vazio.configure(text=texto)
+            self.vazio.place(relx=0.5, rely=0.42, anchor="center")
+        self.rolagem.yview_moveto(0)
+
+    def _novo_cartao(self, item: dict, mostrar_dia: bool = False) -> Cartao:
+        fundo = CORES["painel"]
+        feito = item["status"] == "concluido"
+        atrasado = item["status"] == "atrasado"
+        estilo = "ItemFeito.TFrame" if feito else "ItemAtrasado.TFrame" if atrasado else "Item.TFrame"
+        quadro = ttk.Frame(self.lista, style=estilo, padding=(20, 16, 20, 16))
+        quadro.pack(fill="x", pady=(0, 10))
+        quadro.columnconfigure(1, weight=1)
+        cartao = Cartao(item, quadro)
+        momento = datetime.fromisoformat(item["data_hora"])
+
+        coluna = tk.Frame(quadro, bg=fundo)
+        coluna.grid(row=0, column=0, rowspan=4, sticky="nw", padx=(0, 20))
+        cor_hora = CORES["apagado"] if feito else CORES["atrasado"] if atrasado else CORES["lima"]
+        tk.Label(coluna, text=f"{momento:%H:%M}", font=F_HORA, fg=cor_hora, bg=fundo).pack(anchor="w")
+        if mostrar_dia:
+            tk.Label(coluna, text=dia_curto(momento.date(), self.hoje), font=F_PEQUENA, fg=CORES["texto_suave"], bg=fundo).pack(
+                anchor="w"
+            )
+
+        titulo = tk.Label(
+            quadro,
+            text=item["titulo"],
+            font=F_ITEM,
+            fg=CORES["texto_suave"] if feito else CORES["texto"],
+            bg=fundo,
+            anchor="w",
+            justify="left",
+        )
+        titulo.grid(row=0, column=1, sticky="w", pady=(2, 0))
+        etiquetas = tk.Frame(quadro, bg=fundo)
+        etiquetas.grid(row=1, column=1, sticky="w", pady=(6, 0))
+        chips = []
+        if feito:
+            chips.append(("concluído", "ChipFeito.TLabel"))
+        elif atrasado:
+            chips.append(("atrasado", "ChipAtrasado.TLabel"))
+        if item["recorrente"]:
+            chips.append((item["repeticao_texto"], "Chip.TLabel"))
+        chips.append((f"aviso {item['aviso']}", "Chip.TLabel"))
+        for texto, estilo_chip in chips:
+            ttk.Label(etiquetas, text=texto, style=estilo_chip).pack(side="left", padx=(0, 6))
+
+        textos = [titulo]
+        descricao = v.remover_links(item.get("descricao", ""))
+        if descricao:
+            if len(descricao) > 240:
+                descricao = descricao[:237].rstrip() + "..."
+            rotulo = tk.Label(
+                quadro, text=descricao, font=F_TEXTO, fg=CORES["texto_suave"], bg=fundo, anchor="w", justify="left"
+            )
+            rotulo.grid(row=2, column=1, sticky="w", pady=(10, 0))
+            textos.append(rotulo)
+
+        acoes = tk.Frame(quadro, bg=fundo)
+        acoes.grid(row=3, column=1, sticky="w", pady=(14, 0))
+
+        def botao(texto: str, estilo_botao: str, comando) -> None:
+            cartao.botoes[texto] = ttk.Button(acoes, text=texto, style=estilo_botao, command=comando)
+            cartao.botoes[texto].pack(side="left", padx=(0, 6))
+
+        if item.get("link"):
+            botao("Abrir link", "PequenoSapo.TButton", lambda: webbrowser.open(item["link"]))
+        if self._pode_concluir(item):
+            botao("Concluir", "Pequeno.TButton" if item.get("link") else "PequenoSapo.TButton", lambda: self.concluir(item))
+        botao("Editar", "Pequeno.TButton", lambda: self.editar(item))
+        botao("Excluir", "PequenoPerigo.TButton", lambda: self.excluir(item))
+
+        def acompanhar_largura(evento: tk.Event) -> None:
+            largura = max(180, evento.width - coluna.winfo_reqwidth() - 62)
+            for rotulo_texto in textos:
+                rotulo_texto.configure(wraplength=largura)
+
+        quadro.bind("<Configure>", acompanhar_largura)
+        for alvo in (quadro, coluna, titulo, *coluna.winfo_children()):
+            alvo.bind("<Double-Button-1>", lambda _evento: self.editar(item))
+        self.cartoes.append(cartao)
+        return cartao
+
+    def _preencher_proximos(self) -> None:
+        proximos = [item for item in self.todos if item["status"] != "concluido"][:MAX_PROXIMOS]
+        desenho = tuple((i["id"], i["quando"], i["status"], i["titulo"]) for i in proximos)
+        if desenho == getattr(self, "_proximos_desenhados", None):
+            return
+        self._proximos_desenhados = desenho
+        for filho in self.lista_proximos.winfo_children():
+            filho.destroy()
+        painel = CORES["painel"]
+        if not proximos:
+            tk.Label(
+                self.lista_proximos,
+                text="Nada pela frente.\nA lagoa está calma.",
+                font=F_TEXTO,
+                fg=CORES["texto_suave"],
+                bg=painel,
+                justify="left",
+            ).pack(anchor="w")
+            return
+        for item in proximos:
+            linha = tk.Frame(self.lista_proximos, bg=painel, cursor="hand2")
+            linha.pack(fill="x", pady=(0, 10))
+            cor_quando = CORES["atrasado"] if item["status"] == "atrasado" else CORES["texto_suave"]
+            quando = tk.Label(linha, text=item["quando"].capitalize(), font=F_PEQUENA, fg=cor_quando, bg=painel, anchor="w")
+            quando.pack(anchor="w")
+            titulo = tk.Label(
+                linha, text=item["titulo"], font=F_TEXTO, fg=CORES["texto"], bg=painel, anchor="w", justify="left", wraplength=270
+            )
+            titulo.pack(anchor="w")
+            for alvo in (linha, quando, titulo):
+                alvo.bind("<Button-1>", lambda _evento, d=dia_de(item): self.escolher_dia(d))
+                alvo.bind("<Enter>", lambda _evento, t=titulo: t.configure(fg=CORES["lima"]))
+                alvo.bind("<Leave>", lambda _evento, t=titulo: t.configure(fg=CORES["texto"]))
+
+    def _ajustar_rolagem(self) -> None:
+        self.rolagem.configure(scrollregion=(0, 0, self.rolagem.winfo_width(), self.lista.winfo_reqheight()))
+
+    def _rodinha(self, evento: tk.Event) -> None:
+        """A roda do mouse rola a agenda quando o ponteiro está sobre ela (cartões incluídos)."""
+        alvo, agenda = str(self.root.tk.call("winfo", "containing", evento.x_root, evento.y_root)), str(self.rolagem)
+        if alvo != agenda and not alvo.startswith(agenda + "."):
+            return
+        if self.lista.winfo_reqheight() > self.rolagem.winfo_height():
+            self.rolagem.yview_scroll(-round(evento.delta / 40), "units")
 
     # --- ações -------------------------------------------------------------------------
 
     def novo(self) -> None:
         Formulario(self)
 
-    def editar(self) -> None:
-        item = self._item_selecionado()
-        if item:
-            Formulario(self, item)
+    def editar(self, item: dict) -> None:
+        # uma repetição é editada a partir da ocorrência atual: editar vale para a série toda
+        atual = next((i for i in self.todos if i["id"] == item["id"]), item)
+        Formulario(self, atual)
 
-    def concluir(self) -> None:
-        item = self._item_selecionado()
-        if item and item["status"] != "concluido":
+    def concluir(self, item: dict) -> None:
+        if self._pode_concluir(item):
             self.executar(lambda: servico.concluir(item["id"], caminho=self.caminho))
 
-    def excluir(self) -> None:
-        item = self._item_selecionado()
-        if not item:
-            return
-        serie = "\n\nIsso apaga todas as repetições." if item["recorrente"] else ""
-        confirmado = messagebox.askyesno(
-            "Excluir compromisso",
-            f"Excluir “{item['titulo']}” ({item['quando']})?{serie}\n\nNão dá para desfazer.",
-            icon="warning",
-            parent=self.root,
+    def excluir(self, item: dict) -> None:
+        serie = " Isso apaga todas as repetições." if item["recorrente"] else ""
+        confirmado = dialogo.confirmar(
+            self.root,
+            f"Excluir “{item['titulo']}”?",
+            f"{item['quando'].capitalize()}.{serie} Não dá para desfazer.",
+            sim="Excluir",
+            perigo=True,
+            imagem=self.sapo_pequeno,
         )
         if confirmado:
             self.executar(lambda: servico.excluir(item["id"], caminho=self.caminho))
-
-    def abrir_link(self) -> None:
-        item = self._item_selecionado()
-        if item and item.get("link"):
-            webbrowser.open(item["link"])
 
     def executar(self, acao) -> dict | None:
         try:
@@ -390,10 +531,12 @@ class AppFrogAgenda:
         return resultado
 
     def depois_de_salvar(self, resultado: dict) -> None:
-        self.recarregar(selecionar=resultado["compromisso"]["id"])
+        self.recarregar(selecionar=dia_de(resultado["compromisso"]))
         self._status(resultado["mensagem"])
         if resultado.get("avisos"):
-            messagebox.showinfo("Croac! Fique de olho", "\n\n".join(resultado["avisos"]), parent=self.root)
+            dialogo.informar(
+                self.root, "Croac! Fique de olho", "\n\n".join(resultado["avisos"]), imagem=self.sapo_pequeno
+            )
 
     # --- avisos ----------------------------------------------------------------------
 
@@ -428,7 +571,7 @@ class AppFrogAgenda:
     # --- relógios ---------------------------------------------------------------------
 
     def checar_arquivo(self) -> None:
-        """Recarrega a lista se o arquivo mudou (por exemplo, o Claude criou algo pelo MCP)."""
+        """Recarrega se o arquivo mudou (por exemplo, o Claude criou algo pelo MCP)."""
         if armazenamento.assinatura(self.caminho) != self._assinatura:
             self.recarregar()
         if self.instancia and self.instancia.foi_pedido_mostrar():
@@ -444,6 +587,7 @@ class AppFrogAgenda:
 
     def _verificar_avisos(self) -> None:
         try:
+            self._atualizar_relogio()
             for compromisso in servico.verificar_avisos(caminho=self.caminho):
                 self.mostrar_aviso(compromisso)
         except ErroFrogAgenda as erro:
@@ -455,13 +599,18 @@ class AppFrogAgenda:
 
     def _a_cada_meio_minuto(self) -> None:
         try:
-            self.recarregar()  # atualiza "hoje/amanhã" e quem ficou atrasado
+            hoje = date.today()
+            if hoje != self.hoje and self.dia == self.hoje:
+                self.recarregar(selecionar=hoje)  # passou da meia-noite: a agenda acompanha o novo hoje
+            else:
+                self.recarregar()  # atualiza quem ficou atrasado e o "hoje" do calendário
         finally:
             self.root.after(30_000, self._a_cada_meio_minuto)
 
     def _atualizar_relogio(self) -> None:
         agora = datetime.now()
-        self.lbl_relogio.configure(text=f"{v.DIAS_SEMANA[agora.weekday()]}, {agora:%d/%m} · {agora:%H:%M}")
+        self.lbl_relogio.configure(text=f"{agora:%H:%M}")
+        self.lbl_data_hoje.configure(text=f"{v.DIAS_SEMANA[agora.weekday()]}, {agora.day} de {MESES[agora.month - 1]}")
 
     # --- barra de status e preferências --------------------------------------------
 
@@ -513,22 +662,25 @@ class AppFrogAgenda:
 
     def ao_fechar(self) -> None:
         if not self.config.get("avisou_minimizar"):
-            messagebox.showinfo(
+            dialogo.informar(
+                self.root,
                 "O sapo continua de olho",
-                "O FrogAgenda vai ficar minimizado na barra de tarefas para te avisar dos compromissos.\n\n"
+                "O FrogAgenda fica minimizado na barra de tarefas para te avisar dos compromissos. "
                 "Para fechar de vez, use o botão Sair.",
-                parent=self.root,
+                imagem=self.sapo_pequeno,
             )
             self.config["avisou_minimizar"] = True
             armazenamento.gravar_config(self.config, self.caminho)
         self.root.iconify()
 
     def sair(self) -> None:
-        confirmado = messagebox.askyesno(
-            "Sair do FrogAgenda",
-            "Sair de vez? Com o app fechado, os avisos não aparecem "
-            "(o Claude continua podendo ver e criar compromissos).",
-            parent=self.root,
+        confirmado = dialogo.confirmar(
+            self.root,
+            "Sair do FrogAgenda?",
+            "Com o app fechado, os avisos não aparecem. O Claude continua podendo ver e criar compromissos.",
+            sim="Sair",
+            nao="Continuar aberto",
+            imagem=self.sapo_pequeno,
         )
         if confirmado:
             self.root.destroy()
