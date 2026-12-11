@@ -11,7 +11,7 @@ from unittest import mock
 
 os.environ["FROGAGENDA_SILENCIO"] = "1"  # nunca tocar som em teste
 
-from interface import janela  # noqa: E402
+from interface import bandeja, janela  # noqa: E402
 from interface.formulario import Formulario  # noqa: E402
 from nucleo import servico  # noqa: E402
 from nucleo import validacao as v  # noqa: E402
@@ -43,7 +43,7 @@ class TestApp(unittest.TestCase):
         servico.criar("Dentista", agora + timedelta(days=2), caminho=self.arquivo)
         self.root = tk.Tk()
         self.root.withdraw()
-        self.app = janela.AppFrogAgenda(self.root, self.arquivo, timers=False)
+        self.app = janela.AppFrogAgenda(self.root, self.arquivo, timers=False, bandeja=False)
         self.root.update()
         self.rewards = self.item("Microsoft Rewards")
         self.dentista = self.item("Dentista")
@@ -178,7 +178,143 @@ class TestApp(unittest.TestCase):
         self.assertIn("Criado pelo Claude", self.titulos_na_agenda())
 
 
+class TestBandeja(unittest.TestCase):
+    """O sapinho na bandeja de verdade (sai no fim de cada teste); menu e recado montados sem aparecer."""
+
+    def setUp(self):
+        self._pasta = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.arquivo = Path(self._pasta.name) / "compromissos.json"
+        servico.criar("Dentista", v.agora() + timedelta(days=2), caminho=self.arquivo)
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = janela.AppFrogAgenda(self.root, self.arquivo, timers=False)
+        self.root.update()
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass  # o teste já fechou o app
+        self._pasta.cleanup()
+
+    def systray(self, *opcao: str):
+        return self.root.tk.call("tk", "systray", *opcao)
+
+    def clicar_no_sapinho(self, botao: str) -> None:
+        """O mesmo que o Tk faz quando o Windows avisa o clique no ícone."""
+        self.root.tk.call(self.systray("configure", botao))
+        self.root.update()
+
+    def test_x_esconde_na_bandeja_e_o_clique_traz_de_volta(self):
+        self.assertTrue(self.app.na_bandeja)
+        self.assertEqual(self.systray("exists"), 1)
+        dica = self.systray("configure", "-text")
+        self.assertTrue(dica.startswith("FrogAgenda\nPróximo: "), dica)
+        self.assertIn("Dentista", dica)
+
+        with mock.patch.object(janela, "Recado") as recado, mock.patch.object(self.root, "withdraw") as esconder:
+            self.app.ao_fechar()
+            self.app.ao_fechar()
+        self.assertEqual(esconder.call_count, 2)  # o X esconde, não minimiza
+        recado.assert_called_once()  # o recado de onde o app foi parar só aparece da primeira vez
+        self.assertTrue(janela.armazenamento.ler_config(self.arquivo)["avisou_bandeja"])
+
+        with mock.patch.object(self.root, "deiconify") as mostrar, mock.patch.object(self.root, "focus_force"):
+            self.clicar_no_sapinho("-button1")
+        mostrar.assert_called_once()
+
+    def test_sem_bandeja_o_x_minimiza(self):
+        self.app.bandeja.remover()
+        self.assertEqual(self.systray("exists"), 0)
+        with mock.patch.object(self.root, "iconify") as minimizar, mock.patch.object(janela, "Recado") as recado:
+            self.app.ao_fechar()
+        minimizar.assert_called_once()
+        recado.assert_not_called()
+
+    def test_menu_do_botao_direito(self):
+        with mock.patch.object(bandeja.MenuBandeja, "_aparecer"):  # monta o menu sem mostrar na tela
+            self.clicar_no_sapinho("-button3")
+        menu = self.app.bandeja.menu
+        self.assertEqual(list(menu.botoes), ["Abrir o FrogAgenda", "Novo compromisso", "Sair"])
+
+        with mock.patch.object(janela.dialogo, "confirmar", return_value=False) as pergunta:
+            menu.botoes["Sair"].invoke()
+            self.root.update()
+        pergunta.assert_called_once()  # sair pela bandeja também pergunta antes
+        self.assertIsNone(self.app.bandeja.menu)  # escolher fecha o menu
+        self.assertFalse(menu.top.winfo_exists())
+        self.assertEqual(self.systray("exists"), 1)  # desistiu de sair: o sapinho fica
+
+        with mock.patch.object(bandeja.MenuBandeja, "_aparecer"):
+            self.clicar_no_sapinho("-button3")
+        with mock.patch.object(self.app, "novo") as novo, mock.patch.object(self.root, "focus_force"), mock.patch.object(
+            self.root, "deiconify"
+        ):
+            self.app.bandeja.menu.botoes["Novo compromisso"].invoke()
+            self.root.update()
+        novo.assert_called_once()
+
+    def test_menu_fecha_com_esc_e_troca_ao_abrir_de_novo(self):
+        with mock.patch.object(bandeja.MenuBandeja, "_aparecer"):
+            self.clicar_no_sapinho("-button3")
+            primeiro = self.app.bandeja.menu
+            self.clicar_no_sapinho("-button3")  # outro clique com o direito: um menu só
+        self.assertFalse(primeiro.top.winfo_exists())
+        segundo = self.app.bandeja.menu
+        self.assertIsNot(segundo, primeiro)
+        for tecla in ("<Key-Escape>", "<Key-Up>", "<Key-Down>", "<Key-Return>"):
+            self.assertIn(tecla, segundo.top.bind())  # teclado: Esc fecha, setas andam, Enter escolhe
+        segundo.fechar()
+        self.assertIsNone(self.app.bandeja.menu)
+
+    def test_sair_tira_o_sapinho_da_bandeja(self):
+        with mock.patch.object(janela.dialogo, "confirmar", return_value=True), mock.patch.object(
+            self.app.bandeja, "remover", wraps=self.app.bandeja.remover
+        ) as remover:
+            self.app.sair()
+        remover.assert_called()
+        with self.assertRaises(tk.TclError):
+            self.root.winfo_exists()  # fechou de vez
+
+    def test_abre_escondido_ao_iniciar_com_o_windows(self):
+        root = tk.Tk()  # sem withdraw, como o app de verdade ao abrir
+        try:
+            app = janela.AppFrogAgenda(root, self.arquivo, timers=False, minimizado=True)
+            root.update()
+            self.assertTrue(app.na_bandeja)
+            self.assertEqual(root.state(), "withdrawn")
+        finally:
+            root.destroy()
+
+    def test_recado(self):
+        with mock.patch.object(bandeja.Recado, "_aparecer"):
+            recado = bandeja.Recado(self.root, "O sapo continua de olho", janela.RECADO_BANDEJA)
+        self.assertIn("setinha ^", recado.lbl_texto.cget("text"))
+        recado.fechar()
+        self.assertFalse(recado.top.winfo_exists())
+
+
 class TestTextos(unittest.TestCase):
+    def test_dica_da_bandeja(self):
+        pendente = {"status": "pendente", "quando": "hoje às 13:00", "titulo": "Microsoft Rewards"}
+        atrasado = {"status": "atrasado", "quando": "ontem às 10:00", "titulo": "Renovar a CNH"}
+        self.assertEqual(janela.dica_da_bandeja([]), "FrogAgenda\nNada pela frente")
+        self.assertEqual(
+            janela.dica_da_bandeja([atrasado, pendente]),
+            "FrogAgenda\nPróximo: hoje às 13:00, Microsoft Rewards\n1 ficou para trás",
+        )
+        self.assertTrue(janela.dica_da_bandeja([atrasado, atrasado]).endswith("2 ficaram para trás"))
+
+    def test_menu_da_bandeja_nao_sai_da_tela(self):
+        tamanho = (212, 150)
+        # barra embaixo: o menu fica logo acima dela, com o ponteiro perto do canto direito
+        self.assertEqual(bandeja.posicao_do_menu((1800, 1056), tamanho, (0, 0, 1920, 1032)), (1604, 874))
+        # barra no alto: o menu desce
+        self.assertEqual(bandeja.posicao_do_menu((1800, 24), tamanho, (0, 48, 1920, 1080)), (1604, 56))
+        # barra à esquerda e ponteiro no canto: o menu não passa da borda
+        self.assertEqual(bandeja.posicao_do_menu((24, 1000), tamanho, (48, 0, 1920, 1080)), (56, 842))
+        self.assertEqual(bandeja.posicao_do_menu((1915, 1056), tamanho, (0, 0, 1920, 1032))[0], 1700)
+
     def test_titulo_e_resumo_do_dia(self):
         hoje = date(2026, 12, 10)
         self.assertEqual(janela.titulo_do_dia(hoje, hoje), "Quinta-feira, 10 de dezembro")

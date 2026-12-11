@@ -1,8 +1,8 @@
 """Integração com o Windows: iniciar com o Windows, instância única, moldura, som e área de trabalho.
 
 Iniciar com o Windows usa a chave Run do próprio usuário (a mesma que Discord e
-Spotify usam), sem tarefa agendada nem processo escondido: o app abre
-minimizado e fica visível na barra de tarefas.
+Spotify usam), sem tarefa agendada nem processo escondido: o app abre direto na
+bandeja, perto do relógio.
 """
 
 from __future__ import annotations
@@ -192,6 +192,19 @@ def area_de_trabalho(widget) -> tuple[int, int, int, int]:
         except (AttributeError, OSError):
             pass
     return 0, 0, widget.winfo_screenwidth(), widget.winfo_screenheight() - 48
+
+
+def botao_do_mouse_apertado() -> bool:
+    """Algum botão do mouse está apertado agora, em qualquer lugar da tela?
+
+    Serve para fechar o menu da bandeja quando se clica fora dele, mesmo que o
+    Windows não tenha deixado o menu ganhar o foco.
+    """
+    if not EH_WINDOWS:
+        return False
+    estado = ctypes.windll.user32.GetAsyncKeyState
+    estado.restype = ctypes.c_short
+    return any(estado(tecla) & 0x8000 for tecla in (0x01, 0x02, 0x04))  # esquerdo, direito e do meio
 
 
 def tocar_som() -> None:

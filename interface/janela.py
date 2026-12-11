@@ -21,6 +21,7 @@ from nucleo.erros import ErroFrogAgenda
 from . import dialogo
 from . import windows as win
 from .aviso import JanelaAviso
+from .bandeja import Bandeja, Recado
 from .calendario import MESES, Calendario, Marcas
 from .formulario import Formulario
 from .icone import ICONE, gerar_ico
@@ -46,10 +47,24 @@ MAX_AVISOS_NA_TELA = 4
 MAX_PROXIMOS = 5
 LIMITE_DO_APP = 5000  # o calendário lista um mês inteiro de repetições
 DICA_VAZIO = "Clique em “Novo compromisso” ou peça ao Claude:\n“me lembra dia 12 às 9h de ligar para o dentista”."
+RECADO_BANDEJA = (
+    "O FrogAgenda segue rodando na bandeja, perto do relógio (às vezes dentro da setinha ^). "
+    "Clique no sapinho para abrir de novo."
+)
 
 
 def dia_de(item: dict) -> date:
     return datetime.fromisoformat(item["data_hora"]).date()
+
+
+def dica_da_bandeja(todos: list[dict]) -> str:
+    """O texto que aparece ao parar o mouse no sapinho da bandeja."""
+    proximo = next((item for item in todos if item["status"] == "pendente"), None)
+    linhas = ["FrogAgenda", f"Próximo: {proximo['quando']}, {proximo['titulo']}" if proximo else "Nada pela frente"]
+    atrasados = sum(item["status"] == "atrasado" for item in todos)
+    if atrasados:
+        linhas.append("1 ficou para trás" if atrasados == 1 else f"{atrasados} ficaram para trás")
+    return "\n".join(linhas)
 
 
 def titulo_do_dia(dia: date, hoje: date) -> str:
@@ -105,6 +120,7 @@ class AppFrogAgenda:
         minimizado: bool = False,
         instancia: win.InstanciaUnica | None = None,
         timers: bool = True,
+        bandeja: bool = True,
     ):
         self.root = root
         self.caminho = Path(caminho) if caminho else armazenamento.caminho_padrao()
@@ -141,6 +157,19 @@ class AppFrogAgenda:
         self.var_inicio = tk.BooleanVar(value=win.inicia_com_windows())
         self.var_som = tk.BooleanVar(value=bool(self.config.get("som", True)))
         self._montar()
+        # o sapinho perto do relógio: com a janela fechada, o app continua de olho nos avisos
+        self.bandeja: Bandeja | None = None
+        if bandeja:
+            self.bandeja = Bandeja(
+                root,
+                ao_clicar=self.mostrar,
+                itens=[
+                    ("Abrir o FrogAgenda", self.mostrar),
+                    ("Novo compromisso", self._novo_pela_bandeja),
+                    None,
+                    ("Sair", self.sair),
+                ],
+            )
 
         root.protocol("WM_DELETE_WINDOW", self.ao_fechar)
         root.report_callback_exception = self._erro_inesperado
@@ -150,10 +179,10 @@ class AppFrogAgenda:
             root.update_idletasks()
             win.pintar_moldura(root, **MOLDURA)
             if minimizado:
-                root.iconify()
+                self._esconder()
             root.attributes("-alpha", 1.0)
         elif minimizado:
-            root.iconify()
+            self._esconder()
         if timers:
             root.after(1500, self._vigiar_arquivo)
             root.after(800, self._verificar_avisos)
@@ -286,6 +315,8 @@ class AppFrogAgenda:
         self.calendario.atualizar(self.hoje)
         self._preencher_dia()
         self._preencher_proximos()
+        if self.bandeja is not None:
+            self.bandeja.dica(dica_da_bandeja(self.todos))
         self._atualizar_relogio()
         if self._mensagem_id is None:
             self._status_padrao()
@@ -645,7 +676,7 @@ class AppFrogAgenda:
             self._status(f"Não consegui mudar a inicialização: {erro}", erro=True)
             return
         if ativo:
-            self._status("Pronto: o FrogAgenda vai abrir minimizado quando o Windows iniciar.")
+            self._status("Pronto: quando o Windows iniciar, o FrogAgenda abre direto na bandeja, perto do relógio.")
         else:
             self._status("O FrogAgenda não abre mais junto com o Windows.")
 
@@ -655,23 +686,33 @@ class AppFrogAgenda:
 
     # --- janela ------------------------------------------------------------------------
 
+    @property
+    def na_bandeja(self) -> bool:
+        return self.bandeja is not None and self.bandeja.ativa
+
     def mostrar(self) -> None:
-        self.root.deiconify()
+        self.root.deiconify()  # vale para a janela escondida na bandeja e para a minimizada
         self.root.lift()
         self.root.focus_force()
 
+    def _esconder(self) -> None:
+        if self.na_bandeja:
+            self.root.withdraw()  # sai da barra de tarefas; o sapinho da bandeja traz de volta
+        else:
+            self.root.iconify()  # sem bandeja, minimizar é o jeito de não sumir de vez
+
     def ao_fechar(self) -> None:
-        if not self.config.get("avisou_minimizar"):
-            dialogo.informar(
-                self.root,
-                "O sapo continua de olho",
-                "O FrogAgenda fica minimizado na barra de tarefas para te avisar dos compromissos. "
-                "Para fechar de vez, use o botão Sair.",
-                imagem=self.sapo_pequeno,
-            )
-            self.config["avisou_minimizar"] = True
+        """O X fecha a janela, mas o app continua rodando na bandeja para avisar dos compromissos."""
+        self._esconder()
+        if self.na_bandeja and not self.config.get("avisou_bandeja"):
+            self.config["avisou_bandeja"] = True
             armazenamento.gravar_config(self.config, self.caminho)
-        self.root.iconify()
+            Recado(self.root, "O sapo continua de olho", RECADO_BANDEJA, imagem=self.sapo_aviso)
+
+    def _novo_pela_bandeja(self) -> None:
+        self.mostrar()
+        self.root.update_idletasks()  # o formulário se centraliza na janela já visível
+        self.novo()
 
     def sair(self) -> None:
         confirmado = dialogo.confirmar(
@@ -683,6 +724,8 @@ class AppFrogAgenda:
             imagem=self.sapo_pequeno,
         )
         if confirmado:
+            if self.bandeja is not None:
+                self.bandeja.remover()
             self.root.destroy()
 
     def _erro_inesperado(self, tipo, valor, rastro) -> None:
@@ -711,7 +754,9 @@ def _configurar_log(pasta: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FrogAgenda: compromissos com avisos no Windows.")
-    parser.add_argument("--minimizado", action="store_true", help="abre minimizado (ao iniciar com o Windows)")
+    parser.add_argument(
+        "--minimizado", action="store_true", help="abre escondido na bandeja (ao iniciar com o Windows)"
+    )
     parser.add_argument("--arquivo", help="usa outro arquivo de compromissos (para testes)")
     args = parser.parse_args(argv)
 

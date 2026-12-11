@@ -164,19 +164,7 @@ class _Construtor:
             opcoes.update(width=minimo, height=minimo)
         self.estilo.element_create(nome, "image", padrao, *estados, **opcoes)
 
-    def botao(self, estilo_nome: str, raio: int, padding, fonte: str, c: dict[str, str], superficie: str) -> None:
-        """Botão em pílula. `superficie` é a cor de onde ele fica: o ttk pinta os cantos com ela."""
-        elemento = estilo_nome.replace(".TButton", "") + ".fundo"
-        self.elemento(
-            elemento,
-            self.pilula(raio, c["normal"]),
-            ("disabled", self.pilula(raio, c["desligado"])),
-            ("pressed", self.pilula(raio, c["pressionado"])),
-            ("active", self.pilula(raio, c["ativo"])),
-            ("focus", self.pilula(raio, c["normal"], c["foco"])),
-            borda=raio,
-            minimo=2 * raio,
-        )
+    def _layout_de_botao(self, estilo_nome: str, elemento: str) -> None:
         self.estilo.layout(
             estilo_nome,
             [
@@ -191,6 +179,21 @@ class _Construtor:
                 )
             ],
         )
+
+    def botao(self, estilo_nome: str, raio: int, padding, fonte: str, c: dict[str, str], superficie: str) -> None:
+        """Botão em pílula. `superficie` é a cor de onde ele fica: o ttk pinta os cantos com ela."""
+        elemento = estilo_nome.replace(".TButton", "") + ".fundo"
+        self.elemento(
+            elemento,
+            self.pilula(raio, c["normal"]),
+            ("disabled", self.pilula(raio, c["desligado"])),
+            ("pressed", self.pilula(raio, c["pressionado"])),
+            ("active", self.pilula(raio, c["ativo"])),
+            ("focus", self.pilula(raio, c["normal"], c["foco"])),
+            borda=raio,
+            minimo=2 * raio,
+        )
+        self._layout_de_botao(estilo_nome, elemento)
         self.estilo.configure(
             estilo_nome, padding=padding, font=fonte, foreground=c["texto"], background=superficie, anchor="center"
         )
@@ -199,6 +202,34 @@ class _Construtor:
             foreground=[("disabled", c["texto_desligado"]), ("active", c["texto_ativo"])],
             background=[],  # o clam clareia o fundo ao desligar e ao passar o mouse
         )
+
+    def item_de_menu(self, estilo_nome: str, raio: int, superficie: str, destaque: str, apertado: str) -> None:
+        """Linha de menu: some no fundo e ganha um retângulo arredondado sob o mouse ou o teclado."""
+        elemento = estilo_nome.replace(".TButton", "") + ".fundo"
+
+        def fundo(cor: str) -> tk.PhotoImage:
+            return self.img(desenho.bloco(raio, cor, None, 1.0, False, MIOLO_PILULA, 24))
+
+        self.elemento(
+            elemento,
+            fundo(superficie),
+            ("pressed", fundo(apertado)),
+            ("active", fundo(destaque)),
+            ("focus", fundo(destaque)),
+            borda=raio,
+            minimo=2 * raio,
+        )
+        self._layout_de_botao(estilo_nome, elemento)
+        self.estilo.configure(
+            estilo_nome,
+            padding=(14, 7, 28, 7),
+            font=F_TEXTO,
+            foreground=CORES["texto"],
+            background=superficie,
+            anchor="w",
+            width=0,
+        )
+        self.estilo.map(estilo_nome, foreground=[("active", CORES["branco"])], background=[])
 
     def etiqueta(self, estilo_nome: str, raio: int, fundo: str, texto: str) -> None:
         """Etiqueta em pílula; só aparece dentro de cartões, então os cantos levam a cor do painel."""
@@ -305,6 +336,8 @@ def aplicar_estilo(root: tk.Tk) -> ttk.Style:
         {**neutro, "normal": c["painel"], "ativo": c["painel_claro"], "pressionado": c["borda"], "desligado": c["painel"]},
         c["painel"],
     )
+    # itens do menu do sapinho na bandeja
+    feito.item_de_menu("Menu.TButton", 6, c["painel"], c["painel_claro"], c["borda"])
 
     # etiquetas (repetição, aviso, situação)
     raio_etiqueta = (altura_da_linha(root, F_PEQUENA) + 4) // 2

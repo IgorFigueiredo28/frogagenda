@@ -7,7 +7,8 @@ ligar para o dentista"*.
 
 - **App** (`app.pyw`, tkinter): calendário do mês (clique num dia para ver os compromissos
   dele), formulário e avisos no canto da tela com botões **Abrir link**, **Concluir** e
-  **Adiar 10 min**. Tudo arredondado e com a barra de título nas cores da lagoa.
+  **Adiar 10 min**. Tudo arredondado e com a barra de título nas cores da lagoa. O X fecha a
+  janela e o app continua na bandeja, perto do relógio.
 - **Servidor MCP** (`mcp_server.py`, SDK oficial `mcp` 2.3.0, transporte stdio, sem portas):
   6 ferramentas descritas em português.
 - **Núcleo compartilhado** (`nucleo/`): o app e o servidor usam os mesmos módulos de
@@ -31,7 +32,8 @@ ligar para o dentista"*.
 - O app confere o arquivo a cada 1,5 s e **recarrega o calendário e a agenda sozinho**
   quando o Claude muda algo.
 - O servidor **funciona com o app fechado** (só lê e grava o JSON). Os avisos na tela
-  dependem do app aberto; por isso existe a opção **Iniciar com o Windows**.
+  dependem do app rodando (na bandeja já basta); por isso existe a opção **Iniciar com o
+  Windows**.
 - Datas e horas em **ISO 8601 no fuso local do Windows** (ex.: `2026-12-11T13:00:00-03:00`).
 - Nada é escrito no stdout do servidor (é o canal do protocolo): os logs vão para
   `Documentos\FrogAgenda\logs\mcp_server.log` e, os graves, para o stderr.
@@ -64,10 +66,19 @@ cd C:\Users\Usuario\Desktop\Projetos\frogagenda
 ## Usando o app
 
 - Abra o atalho **FrogAgenda** na pasta do projeto (ou dê dois cliques em `app.pyw`).
-- Marque **Iniciar com o Windows** no rodapé: o app passa a abrir minimizado no login
-  (entrada "FrogAgenda" em Gerenciador de Tarefas → Aplicativos de inicialização, onde
-  dá para desligar também).
-- Fechar a janela só minimiza (o sapo continua de olho). Para sair de vez, use **Sair**.
+- Marque **Iniciar com o Windows** no rodapé: o app passa a abrir direto na bandeja no
+  login (entrada "FrogAgenda" em Gerenciador de Tarefas → Aplicativos de inicialização,
+  onde dá para desligar também).
+- O **X** fecha a janela, e o FrogAgenda continua rodando na bandeja, perto do relógio (o
+  sapinho), de olho nos avisos. Clique no sapinho para abrir de novo; com o botão direito
+  aparecem **Abrir o FrogAgenda**, **Novo compromisso** e **Sair**. Parar o mouse em cima
+  mostra o próximo compromisso.
+- Para fechar de vez, use **Sair** (no rodapé ou no menu do sapinho). Sem o app rodando,
+  os avisos não aparecem.
+- No Windows 11, ícone novo fica escondido na setinha **^** ao lado do relógio. Para deixar
+  o sapinho sempre à vista: **Configurações → Personalização → Barra de tarefas → Outros
+  ícones da bandeja do sistema**, e ligue o FrogAgenda (ou arraste o sapinho da setinha
+  para a barra).
 - Só abre um app por vez: clicar no atalho de novo traz a janela para a frente.
 
 ### A tela
@@ -165,12 +176,13 @@ $env:FROGAGENDA_SILENCIO = '1'
 .\.venv\Scripts\python.exe -m unittest discover -s testes -t .
 ```
 
-71 testes: validação, repetições (dia 31, 29/02, dias úteis), duplicatas e conflitos,
+80 testes: validação, repetições (dia 31, 29/02, dias úteis), duplicatas e conflitos,
 avisos (antecedência, adiar, PC desligado), gravação simultânea de 4 processos e 4
 threads, JSON corrompido, o servidor MCP de verdade via stdio (inclusive conferindo que o
-stdout só tem JSON-RPC), as formas arredondadas, o calendário e o app. Os testes usam
-pastas temporárias e nunca tocam nos seus compromissos; `FROGAGENDA_SILENCIO=1` desliga o
-som dos avisos.
+stdout só tem JSON-RPC), as formas arredondadas, o calendário, a bandeja e o app. Os
+testes usam pastas temporárias e nunca tocam nos seus compromissos;
+`FROGAGENDA_SILENCIO=1` desliga o som dos avisos. Os testes da bandeja põem o sapinho de
+verdade por um instante (ele sai no fim de cada teste) e montam o menu sem mostrá-lo.
 
 ## Estrutura
 
@@ -186,6 +198,7 @@ interface/
   janela.py              janela principal: calendário, agenda do dia, próximos
   calendario.py          o mês desenhado num Canvas, com a vitória-régia e as bolinhas
   aviso.py               aviso no canto da tela
+  bandeja.py             o sapinho na bandeja, o menu dele e o recado do primeiro X
   formulario.py          criar e editar
   dialogo.py             perguntas e avisos no tema (no lugar das caixas do Windows)
   tema.py                cores da lagoa, fontes, estilos arredondados e o sapinho em pixel art
