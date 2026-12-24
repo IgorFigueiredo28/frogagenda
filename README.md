@@ -38,15 +38,15 @@ ligar para o dentista"*.
 - Nada é escrito no stdout do servidor (é o canal do protocolo): os logs vão para
   `Documentos\FrogAgenda\logs\mcp_server.log` e, os graves, para o stderr.
 
-## O caso do Microsoft Rewards
+## Exemplo: um lembrete de todo dia
 
-Já vem cadastrado: **"Microsoft Rewards", todo dia às 13:00**, com o link
+**"Microsoft Rewards", todo dia às 13:00**, com o link
 `https://rewards.bing.com/dashboard` na descrição. Às 13h o sapinho aparece no canto da
 tela com o botão **Abrir link** (abre o painel no navegador) e **Concluir** (marca o dia
 como feito e já agenda o de amanhã). Se o PC estiver desligado às 13h, o aviso aparece
 quando você ligar, uma vez só, sem acumular os dias perdidos.
 
-Para recriar pelo Claude: *"Me lembra todo dia às 13h de fazer o Microsoft Rewards, com o
+Para criar pelo Claude: *"Me lembra todo dia às 13h de fazer o Microsoft Rewards, com o
 link https://rewards.bing.com/dashboard"*.
 
 > O FrogAgenda só **lembra**: as buscas e atividades você faz. Automatizar o Rewards vai
@@ -54,18 +54,19 @@ link https://rewards.bing.com/dashboard"*.
 
 ## Instalação
 
-Já está tudo pronto neste PC. Para montar em outro:
+Precisa de Windows 10 ou 11 e Python 3.14:
 
 ```powershell
 winget install --id Python.Python.3.14 --scope user
-cd C:\Users\Usuario\Desktop\Projetos\frogagenda
+git clone https://github.com/IgorFigueiredo28/frogagenda.git
+cd frogagenda
 & "$env:LOCALAPPDATA\Programs\Python\Python314\python.exe" -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 ## Usando o app
 
-- Abra o atalho **FrogAgenda** na pasta do projeto (ou dê dois cliques em `app.pyw`).
+- Dê dois cliques em `app.pyw` (dá para criar um atalho para ele).
 - Marque **Iniciar com o Windows** no rodapé: o app passa a abrir direto na bandeja no
   login (entrada "FrogAgenda" em Gerenciador de Tarefas → Aplicativos de inicialização,
   onde dá para desligar também).
@@ -105,22 +106,23 @@ cd C:\Users\Usuario\Desktop\Projetos\frogagenda
 
 ### Configuração
 
-Neste PC já está feito. Para refazer, ou montar em outro: no Claude Desktop, abra
+No Claude Desktop, abra
 **Configurações → Desenvolvedor → Editar configuração**, que abre o `claude_desktop_config.json`
 certo. Na versão atual para Windows ele fica em
 `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude_desktop_config.json` (o
 `%APPDATA%\Claude` das versões antigas ficou só com um marcador). O arquivo já traz as
 preferências do app em `preferences`: acrescente o bloco `mcpServers` abaixo sem apagar o
 resto (também em [`exemplos/claude_desktop_config.json`](exemplos/claude_desktop_config.json));
-se já houver outros servidores em `mcpServers`, acrescente só a entrada `frogagenda`:
+se já houver outros servidores em `mcpServers`, acrescente só a entrada `frogagenda`.
+Troque `C:\\caminho\\para` pela pasta onde você clonou o projeto:
 
 ```json
 {
   "mcpServers": {
     "frogagenda": {
-      "command": "C:\\Users\\Usuario\\Desktop\\Projetos\\frogagenda\\.venv\\Scripts\\python.exe",
+      "command": "C:\\caminho\\para\\frogagenda\\.venv\\Scripts\\python.exe",
       "args": [
-        "C:\\Users\\Usuario\\Desktop\\Projetos\\frogagenda\\mcp_server.py"
+        "C:\\caminho\\para\\frogagenda\\mcp_server.py"
       ]
     }
   }
@@ -171,7 +173,6 @@ As instruções do servidor orientam o modelo a **perguntar quando faltar data o
 ## Testes automáticos
 
 ```powershell
-cd C:\Users\Usuario\Desktop\Projetos\frogagenda
 $env:FROGAGENDA_SILENCIO = '1'
 .\.venv\Scripts\python.exe -m unittest discover -s testes -t .
 ```
